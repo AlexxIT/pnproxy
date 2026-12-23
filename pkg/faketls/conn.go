@@ -66,22 +66,19 @@ func (c *Conn) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 
-	// Reuse the record buffer for the entire write.
-	buf := make([]byte, 5+min(len(p), maxRecordSize))
+	// Write the record header and payload without copying the payload.
+	header := [5]byte{0x17, 3, 3}
 	n := 0
 	for len(p) > 0 {
 		size := min(len(p), maxRecordSize)
-		// Application data records carry the original obfuscated bytes.
-		b := buf[:5+size]
-		b[0], b[1], b[2] = 0x17, 3, 3
-		binary.BigEndian.PutUint16(b[3:], uint16(size))
-		copy(b[5:], p[:size])
-		written, err := c.Conn.Write(b)
-		n += max(0, written-5)
+		binary.BigEndian.PutUint16(header[3:], uint16(size))
+		buffers := net.Buffers{header[:], p[:size]}
+		written, err := buffers.WriteTo(c.Conn)
+		n += max(0, int(written)-len(header))
 		if err != nil {
 			return n, err
 		}
-		if written != len(b) {
+		if written != int64(len(header)+size) {
 			return n, io.ErrShortWrite
 		}
 		p = p[size:]
