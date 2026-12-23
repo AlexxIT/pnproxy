@@ -88,9 +88,11 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 
 	// Use proxy to check IP block.
 	if c.Proxy != "" {
-		transport.Proxy = func(req *http.Request) (*url.URL, error) {
-			return url.Parse(c.Proxy)
+		proxyURL, err := url.Parse(c.Proxy)
+		if err != nil {
+			return 0, -1, err
 		}
+		transport.Proxy = http.ProxyURL(proxyURL)
 	}
 
 	// Use false SNI to check SNI block.
