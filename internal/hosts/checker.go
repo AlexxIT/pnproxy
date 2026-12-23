@@ -116,6 +116,7 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 
 	var status int
 	var err error
+	var discard [8192]byte
 
 	// Call multiple GET in same TCP connection to check throttled.
 	for {
@@ -141,9 +142,8 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 		}
 
 		// Read body to check throttled.
-		discard := make([]byte, 8192)
 		for int(readBytes.Load()) < c.ReadLimit {
-			if _, err = res.Body.Read(discard); err != nil {
+			if _, err = res.Body.Read(discard[:]); err != nil {
 				if err == io.EOF {
 					err = nil
 				}
