@@ -102,5 +102,11 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 		return nil, fmt.Errorf("doh: unexpected HTTP status: %s", res.Status)
 	}
 
-	return io.ReadAll(res.Body)
+	// A DNS message cannot exceed 65535 bytes (RFC 8484).
+	const maxMessageSize = 65535
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxMessageSize+1))
+	if len(body) > maxMessageSize {
+		return nil, fmt.Errorf("doh: response too large")
+	}
+	return body, err
 }
