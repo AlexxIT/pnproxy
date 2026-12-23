@@ -3,6 +3,7 @@ package tls
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/url"
@@ -21,7 +22,8 @@ import (
 func Init() {
 	var cfg struct {
 		TLS struct {
-			Listen string `yaml:"listen"`
+			ACME   acmeConfig `yaml:"acme"`
+			Listen string     `yaml:"listen"`
 			Rules  []struct {
 				Name   string `yaml:"name"`
 				Action any    `yaml:"action"`
@@ -35,6 +37,14 @@ func Init() {
 	cfg.TLS.Default.Action = "raw_pass"
 
 	app.LoadConfig(&cfg)
+
+	if cfg.TLS.ACME.Cache != "" || cfg.TLS.ACME.Email != "" || len(cfg.TLS.ACME.Domains) != 0 {
+		var err error
+		serverTLSConfig, err = newACMEConfig(cfg.TLS.ACME)
+		if err != nil {
+			log.Error().Err(err).Msg("[tls] ACME configuration")
+		}
+	}
 
 	for _, rule := range cfg.TLS.Rules {
 		handler := parseAction(rule.Action)
@@ -152,6 +162,8 @@ func parseAction(raw any) handlerFunc {
 				return handleByePass(params)
 			case "proxy_pass":
 				return handleProxy(params)
+			case "tcp_pass":
+				return handleTCP(params)
 			}
 		}
 	case []any:
@@ -179,7 +191,7 @@ func handleMulti(actions []any) handlerFunc {
 	return func(conn net.Conn, host string, hello []byte) (err error) {
 		for _, handler := range handlers {
 			err = handler(conn, host, hello)
-			if err == nil {
+			if err == nil || errors.Is(err, errTLSConsumed) {
 				return
 			}
 			log.Debug().Err(err).Msg("[tls] can't handle")
