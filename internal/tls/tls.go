@@ -187,7 +187,7 @@ func handleRawPass(params url.Values, useByeDPI bool) handlerFunc {
 			host = forceHost
 		}
 
-		dst, err := dialer.Dial("tcp", host+":"+port)
+		dst, err := dialer.Dial("tcp", net.JoinHostPort(host, port))
 		if err != nil {
 			return err
 		}
@@ -224,7 +224,7 @@ func handleProxy(params url.Values) handlerFunc {
 }
 
 func handleProxyHTTP(params url.Values) handlerFunc {
-	address := params.Get("host") + ":" + params.Get("port")
+	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
 	connect := ""
 	if params.Has("username") {
 		auth := base64.StdEncoding.EncodeToString(
@@ -290,7 +290,7 @@ func (c *proxyBufferedConn) Read(p []byte) (int, error) {
 }
 
 func handleProxySOCKS5(params url.Values) handlerFunc {
-	address := params.Get("host") + ":" + params.Get("port")
+	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
 
 	var auth *proxy.Auth
 	if params.Has("username") {
@@ -315,7 +315,7 @@ func handleProxySOCKS5(params url.Values) handlerFunc {
 	}
 
 	return func(src net.Conn, host string, hello []byte) error {
-		dst, err := proxyDialWithTimeout(dialer, "tcp", host+":443", connectTimeout)
+		dst, err := proxyDialWithTimeout(dialer, "tcp", net.JoinHostPort(host, "443"), connectTimeout)
 		if err != nil {
 			return err
 		}
