@@ -5,7 +5,7 @@ import (
 
 	"github.com/AlexxIT/pnproxy/internal/app"
 	ihttp "github.com/AlexxIT/pnproxy/internal/http"
-	"github.com/AlexxIT/pnproxy/internal/tls"
+	"github.com/AlexxIT/pnproxy/internal/sni"
 	"github.com/rs/zerolog/log"
 )
 
@@ -45,7 +45,7 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 			log.Warn().Err(err).Caller().Send()
 			return
 		}
-		tls.Handle(src)
+		sni.Handle(src)
 	} else {
 		r.RequestURI = ""
 
