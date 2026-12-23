@@ -99,6 +99,8 @@ func parseAction(raw any) handlerFunc {
 				return handleTCP(params)
 			case "http_pass":
 				return handleHTTPPass(params)
+			case "https_proxy":
+				return handleHTTPSProxy(params)
 			}
 		}
 	case []any:
