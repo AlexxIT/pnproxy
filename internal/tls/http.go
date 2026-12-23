@@ -17,6 +17,7 @@ func handleHTTP(handler http.Handler) handlerFunc {
 
 	config := serverTLSConfig.Clone()
 	config.NextProtos = []string{"http/1.1", acme.ALPNProto}
+	configureCertificateDeadline(config)
 
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)

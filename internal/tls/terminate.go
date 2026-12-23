@@ -18,12 +18,11 @@ func (c *replayConn) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
 
-func terminateTLS(src net.Conn, hello []byte, config *tls.Config) (*tls.Conn, error) {
+func configureCertificateDeadline(config *tls.Config) {
 	// Certificate acquisition may take longer than a normal handshake.
 	if getCertificate := config.GetCertificate; getCertificate != nil {
-		config = config.Clone()
 		config.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			if err := src.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
+			if err := hello.Conn.SetDeadline(time.Now().Add(2 * time.Minute)); err != nil {
 				return nil, err
 			}
 
@@ -31,13 +30,15 @@ func terminateTLS(src net.Conn, hello []byte, config *tls.Config) (*tls.Conn, er
 			if err != nil {
 				return nil, err
 			}
-			if err = src.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			if err = hello.Conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 				return nil, err
 			}
 			return cert, nil
 		}
 	}
+}
 
+func terminateTLS(src net.Conn, hello []byte, config *tls.Config) (*tls.Conn, error) {
 	conn := tls.Server(&replayConn{
 		Conn:   src,
 		reader: io.MultiReader(bytes.NewReader(hello), src),
