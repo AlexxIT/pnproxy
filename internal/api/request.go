@@ -11,7 +11,7 @@ import (
 	"time"
 
 	ihttp "github.com/AlexxIT/pnproxy/internal/http"
-	"github.com/AlexxIT/pnproxy/internal/tls"
+	"github.com/AlexxIT/pnproxy/internal/sni"
 )
 
 func apiRequest(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +72,7 @@ func request(url string) any {
 		transport := &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				conn1, conn2 := net.Pipe()
-				go tls.Handle(conn2)
+				go sni.Handle(conn2, true)
 				return conn1, nil
 			},
 			ForceAttemptHTTP2:     true,
