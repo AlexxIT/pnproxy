@@ -1,11 +1,14 @@
 package tls
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -222,14 +225,12 @@ func handleProxy(params url.Values) handlerFunc {
 
 func handleProxyHTTP(params url.Values) handlerFunc {
 	address := params.Get("host") + ":" + params.Get("port")
-	connect := ":443 HTTP/1.1\r\n"
+	connect := ""
 	if params.Has("username") {
 		auth := base64.StdEncoding.EncodeToString(
 			[]byte(params.Get("username") + ":" + params.Get("password")),
 		)
-		connect += "Proxy-Authorization: Basic " + auth + "\r\n\r\n"
-	} else {
-		connect += "\r\n"
+		connect = "Proxy-Authorization: Basic " + auth + "\r\n"
 	}
 
 	connectTimeout := pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)
@@ -250,16 +251,23 @@ func handleProxyHTTP(params url.Values) handlerFunc {
 			_ = dst.SetDeadline(time.Now().Add(connectTimeout))
 		}
 
-		if _, err = dst.Write([]byte("CONNECT " + host + connect)); err != nil {
+		target := net.JoinHostPort(host, "443")
+		if _, err = dst.Write([]byte("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n" + connect + "\r\n")); err != nil {
 			return err
 		}
 
-		b := make([]byte, 4096)
-		if _, err = dst.Read(b); err != nil {
+		reader := bufio.NewReader(dst)
+		res, err := http.ReadResponse(reader, &http.Request{Method: http.MethodConnect})
+		if err != nil {
 			return err
 		}
+		if res.StatusCode < 200 || res.StatusCode >= 300 {
+			return fmt.Errorf("proxy CONNECT: %s", res.Status)
+		}
 
-		b = nil
+		if reader.Buffered() > 0 {
+			dst = &proxyBufferedConn{Conn: dst, reader: reader}
+		}
 		_ = dst.SetDeadline(time.Time{})
 
 		if err = exchangeHello(dst, src, hello, responseTimeout); err != nil {
@@ -270,6 +278,15 @@ func handleProxyHTTP(params url.Values) handlerFunc {
 		ioCopy(dst, src)
 		return nil
 	}
+}
+
+type proxyBufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *proxyBufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }
 
 func handleProxySOCKS5(params url.Values) handlerFunc {
