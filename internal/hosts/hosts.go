@@ -23,6 +23,11 @@ func Init() {
 
 	for name, items := range cfg.Hosts {
 		fields, params := app.ParseAction(items)
+		if len(fields) == 0 {
+			log.Warn().Msgf("[hosts] empty rule: %s", name)
+			continue
+		}
+
 		switch fields[0] {
 		case "domain":
 			panic("TODO")

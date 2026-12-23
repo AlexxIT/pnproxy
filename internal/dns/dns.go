@@ -33,6 +33,11 @@ func Init() {
 
 	for _, rule := range cfg.DNS.Rules {
 		fields, params := app.ParseAction(rule.Action)
+		if len(fields) == 0 {
+			log.Warn().Msgf("[dns] empty action for rule: %s", rule.Name)
+			continue
+		}
+
 		switch fields[0] {
 		case "static":
 			names := strings.Fields(rule.Name)
@@ -126,7 +131,7 @@ func parseQuery(query *dns.Msg, remoteAddr net.Addr) {
 type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
 
 func parseDefaultAction(raw string) dialFunc {
-	if raw != "" {
+	if strings.TrimSpace(raw) != "" {
 		fields, params := app.ParseAction(raw)
 		switch fields[0] {
 		case "dns":

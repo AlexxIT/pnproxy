@@ -143,7 +143,7 @@ func parseActions(action, listen, proxy string) (http.HandlerFunc, http.HandlerF
 }
 
 func parseAction(raw string) http.HandlerFunc {
-	if raw != "" {
+	if strings.TrimSpace(raw) != "" {
 		fields, params := app.ParseAction(raw)
 		switch fields[0] {
 		case "redirect":

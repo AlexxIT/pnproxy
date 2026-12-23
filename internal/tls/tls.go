@@ -109,7 +109,7 @@ func parseActions(action, listen, proxy any) (handlerFunc, handlerFunc) {
 func parseAction(raw any) handlerFunc {
 	switch raw := raw.(type) {
 	case string:
-		if raw != "" {
+		if strings.TrimSpace(raw) != "" {
 			fields, params := app.ParseAction(raw)
 			switch fields[0] {
 			case "raw_pass":
