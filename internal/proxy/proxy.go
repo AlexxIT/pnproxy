@@ -1,6 +1,8 @@
 package proxy
 
 import (
+	"io"
+	"net"
 	"net/http"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
@@ -36,19 +38,29 @@ func serve(address string) {
 
 func Handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
-		src, _, err := w.(http.Hijacker).Hijack()
+		src, rw, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			log.Warn().Err(err).Caller().Send()
 			return
 		}
 		if _, err = src.Write([]byte("HTTP/1.0 200 Connection established\r\n\r\n")); err != nil {
+			_ = src.Close()
 			log.Warn().Err(err).Caller().Send()
 			return
 		}
-		sni.Handle(src, true)
+		sni.Handle(&bufferedConn{Conn: src, reader: rw.Reader}, true)
 	} else {
 		r.RequestURI = ""
 
 		ihttp.Handle(w, r, true)
 	}
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader io.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }
