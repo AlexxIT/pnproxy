@@ -101,6 +101,8 @@ func parseAction(raw any) handlerFunc {
 				return handleHTTPPass(params)
 			case "https_proxy":
 				return handleHTTPSProxy(params)
+			case "mtproxy_pass":
+				return handleMTProxy(params)
 			}
 		}
 	case []any:
