@@ -191,13 +191,16 @@ func handleRawPass(params url.Values, useByeDPI bool) handlerFunc {
 		if err != nil {
 			return err
 		}
-		if useByeDPI {
-			dst = byedpi.NewDesyncConn(dst.(*net.TCPConn))
-		}
 		//noinspection GoUnhandledErrorResult
 		defer dst.Close()
 
-		if err = exchangeHello(dst, src, hello, responseTimeout); err != nil {
+		// Desynchronize only the initial ClientHello, then relay over raw TCP.
+		conn := dst
+		if useByeDPI {
+			conn = byedpi.NewDesyncConn(dst.(*net.TCPConn))
+		}
+
+		if err = exchangeHello(conn, src, hello, responseTimeout); err != nil {
 			return err
 		}
 
