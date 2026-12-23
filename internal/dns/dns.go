@@ -105,7 +105,7 @@ func parseQuery(query *dns.Msg, remoteAddr net.Addr) {
 			if ips == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				var err error
-				ips, err = net.DefaultResolver.LookupIP(ctx, "ip", question.Name)
+				ips, err = net.DefaultResolver.LookupIP(ctx, "ip4", question.Name)
 				cancel()
 
 				// Report resolution failures instead of returning an empty successful answer.
