@@ -232,7 +232,10 @@ func handleTransport(transport http.RoundTripper) http.HandlerFunc {
 }
 
 func handleRaw(params url.Values) http.HandlerFunc {
-	return handleTransport(http.DefaultTransport)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+
+	return handleTransport(transport)
 }
 
 func handleProxy(params url.Values) http.HandlerFunc {
