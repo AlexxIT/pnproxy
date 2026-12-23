@@ -251,7 +251,7 @@ func handleProxy(params url.Values) http.HandlerFunc {
 		proxyURL.Scheme = "http"
 	}
 	if params.Has("port") {
-		proxyURL.Host += ":" + params.Get("port")
+		proxyURL.Host = net.JoinHostPort(proxyURL.Host, params.Get("port"))
 	}
 	if params.Has("username") {
 		if params.Has("password") {
