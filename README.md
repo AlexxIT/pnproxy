@@ -7,12 +7,14 @@ Features:
 - work on all devices in the local network without additional settings
 - proxy settings for selected sites only
 - ad blocking support (like AdGuard)
+- Telegram MTProxy (Fake TLS) support
 
 Types:
 
 - DNS proxy
 - Reverse proxy for HTTP and TLS (level 4 proxy)
-- HTTP anonymous proxy
+- HTTP forward proxy (including HTTPS CONNECT)
+- HTTPS forward proxy with Basic authentication
 
 # Install
 
@@ -39,9 +41,9 @@ In the examples below, you installed pnproxy on your home server `192.168.1.2`. 
      listen: ":53"
      rules:
        - name: adblock                         # name from hosts block
-         action: static address 127.0.0.1      # block this sites
+         action: static address 127.0.0.1      # block these sites
        - name: tunnel                          # name from hosts block
-         action: static address 192.168.1.2    # redirect this sites to pnproxy
+         action: static address 192.168.1.2    # redirect these sites to pnproxy
      default:
        action: doh provider google             # resolve DNS for all other sites
    
@@ -49,7 +51,7 @@ In the examples below, you installed pnproxy on your home server `192.168.1.2`. 
      listen: ":80"
      rules:
        - name: tunnel                          # name from hosts block
-         action: redirect scheme https         # redirect this sites from HTTP to TLS module
+         action: redirect scheme https         # redirect these sites from HTTP to TLS module
      default:
        action: raw_pass
    
@@ -57,7 +59,7 @@ In the examples below, you installed pnproxy on your home server `192.168.1.2`. 
      listen: ":443"
      rules:
        - name: tunnel                          # name from hosts block
-         action: proxy_pass proxy http://192.168.1.3:18080  # forward this sites to external HTTP proxy
+         action: proxy_pass proxy http://192.168.1.3:18080  # forward these sites to external HTTP proxy
      default:
        action: raw_pass
    
@@ -69,6 +71,8 @@ In the examples below, you installed pnproxy on your home server `192.168.1.2`. 
    ```
 3. Setup DNS server for your home router to `192.168.1.2`.
 
+DNS-based routing requires clients to use pnproxy for DNS and connect over TCP. Client-side DoH, cached addresses, QUIC (HTTP/3), and encrypted SNI (ECH) can prevent this routing from working as intended.
+
 Optionally, instead of step 3, you can verify that everything works by configuring an HTTP proxy to `192.168.1.2:3128` on your PC or mobile device.
 
 # Configuration
@@ -79,7 +83,7 @@ By default, the app looks for the `pnproxy.yaml` file in the current working dir
 pnproxy -config /config/pnproxy.yaml
 ```
 
-By default, all modules disabled and don't listen any ports.
+By default, no module listens on a port. Rules and the upstream DNS resolver can still be configured without enabling listeners.
 
 # Module: Hosts
 
@@ -99,54 +103,55 @@ hosts:
 
 ## hosts: http_get
 
-This is a very powerful option that allows you to automatically determine the list of blocked websites.
-For example, for the domain `google.com`, access to the page `https://google.com/` will be checked.
-
-Check with timeout:
+Automatically classify websites by checking their HTTPS availability. Static host lists take precedence. Results are cached for one hour and can be reused for subdomains.
 
 ```yaml
 hosts:
-  http_error: http_get timeout 3
+  check: http_get timeout 3s read_size 32000 status_code 403 status_code 451 proxy http://192.168.1.3:18080
 ```
 
-Sometimes it is important to read a few bytes (32000 in the example):
+Only one `http_get` checker is supported. Its configuration key is not a rule name; the following fixed status names are used in DNS, HTTP and TLS rules.
 
-```yaml
-hosts:
-  http_error: http_get timeout 3 read_body 32000
-```
+| Parameter | Description |
+| --- | --- |
+| `timeout` | Direct check timeout (default: `5s`) |
+| `read_size` | Minimum received byte count, including protocol overhead (default: 0) |
+| `parallel` | Number of parallel direct checks (default: one) |
+| `proxy` | Proxy URL for checking failed direct connections |
+| `proxy_timeout` | Proxy check timeout |
+| `sni` | Alternative SNI for detecting SNI blocking |
+| `sni_timeout` | Alternative SNI check timeout |
+| `status_code` | HTTP status to compare via proxy; repeat for multiple codes |
+| `status_proxy` | Proxy for status comparison (defaults to `proxy`) |
+| `status_timeout` | Status comparison timeout |
 
-Sometimes it is important to look at the HTTP response status (403 and 451 in the example):
+The additional timeouts default to the direct check timeout.
 
-```yaml
-hosts:
-  http_error: http_get timeout 3 read_body 32000 status 403 status 451
-```
-
-And the best thing is to check if this site works through a proxy:
-
-```yaml
-hosts:
-  http_error: http_get timeout 3 read_body 32000 status 403 status 451 proxy http://192.168.1.3:18080
-```
-
-Finally, pnproxy will check whether the site is accessible, whether several bytes of the main page can be read, and what HTTP status the server returns.
-If there are any problems, pnproxy will check whether the same site works through a proxy.
-If a proxy fixes problems accessing a site, it will be marked with the `http_error` rule (you can change the name).
+| Rule name | Meaning |
+| --- | --- |
+| `direct_ok` | Direct HTTP response meets the read threshold |
+| `direct_no_body` | Direct HTTP response below the read threshold |
+| `direct_no_http` | Bytes received but no HTTP response |
+| `direct_throttled` | Read threshold not reached before timeout |
+| `direct_sni_blocked` | Alternative SNI probe suggests SNI blocking |
+| `proxy_ok` | Failed direct check, successful proxy check |
+| `proxy_status_ok` | Proxy returns a status outside the configured status list |
+| `proxy_error` | Direct and proxy checks fail |
+| `direct_error` | Direct check fails without a successful alternative check |
 
 ## hosts example
 
 ```yaml
 hosts:
   adblock: doubleclick.net googlesyndication.com
-  http_error: http_get timeout 3 read_body 32000 status 403 status 451 proxy http://192.168.1.3:18080  # change to proxy server
+  check: http_get timeout 3s read_size 32000 status_code 403 status_code 451 proxy http://192.168.1.3:18080  # change to proxy server
 
 dns:
   listen: ":53"
   rules:
     - name: adblock
       action: static address 127.0.0.1
-    - name: http_error
+    - name: proxy_ok proxy_status_ok
       action: static address 192.168.1.2  # change to pnproxy server
   default:
     action: doh provider google
@@ -154,19 +159,19 @@ dns:
 http:
   listen: ":80"
   rules:
-    - name: http_error
+    - name: proxy_ok proxy_status_ok
       action: redirect scheme https
 
 tls:
   listen: ":443"
   rules:
-    - name: http_error
+    - name: proxy_ok proxy_status_ok
       action: proxy_pass proxy http://192.168.1.3:18080  # change to proxy server
 ```
 
 # Module: DNS
 
-Run DNS server and act as DNS proxy.
+Run a UDP DNS server for IPv4 (A) records. Other record types are not resolved by this listener. The default upstream action configures the application's DNS resolver even without `dns.listen`.
 
 - Can protect from MITM DNS attack using [DNS over TLS](https://en.wikipedia.org/wiki/DNS_over_TLS) or [DNS over HTTPS](https://en.wikipedia.org/wiki/DNS_over_HTTPS) 
 - Can work as AdBlock like [AdGuard](https://adguard.com/)
@@ -182,7 +187,7 @@ dns:
 
 ## dns action: static
 
-Rules action supports setting `static address` only:
+Rules support `static address` only. Repeat `address` to return multiple IPv4 addresses:
 
 - Useful for ad blocking.
 - Useful for routing some sites traffic through pnproxy.
@@ -250,7 +255,17 @@ dns:
 
 # Module: HTTP
 
-Run HTTP server and act as reverse proxy.
+Run an HTTP server and forward requests. Rules also apply to ordinary HTTP requests received by the Proxy module.
+
+Both `rules` and `default` support `action` (common), `listen_action` (direct listener), and `proxy_action` (forward proxy). The input-specific action overrides the common action.
+
+```yaml
+http:
+  rules:
+    - name: tunnel
+      listen_action: redirect scheme https
+      proxy_action: proxy_pass proxy http://192.168.1.3:18080
+```
 
 Enable server:
 
@@ -309,7 +324,7 @@ http:
 
 # Module: TLS
 
-Run TCP server and act as Layer 4 reverse proxy.
+Run a TCP server and route TLS connections by SNI. Like HTTP, both `rules` and `default` support `action`, `listen_action` and `proxy_action`. Each TLS action field also supports a list of actions.
 
 ## tls listen
 
@@ -398,6 +413,35 @@ echo "tg://proxy?server=$HOST&port=443&secret=ee${SECRET}${DOMAIN_HEX}"
 The domain in the client secret must match the TLS rule. No TLS certificate is required for this action.
 If pnproxy runs in Docker, use the backend container address and port instead of the host loopback address.
 
+## TLS termination and ACME
+
+The following actions terminate TLS using certificates obtained through ACME TLS-ALPN-01. Configure all three ACME fields, allow incoming TCP connections on port 443, and point the public domain to pnproxy. The cache directory must be writable and should persist across restarts.
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    email: user@example.com
+    cache: /config/certs
+    domains:
+      - tcp.example.com
+      - web.example.com
+      - proxy.example.com
+  rules:
+    - name: tcp.example.com
+      action: tcp_pass host 127.0.0.1 port 8080
+    - name: web.example.com
+      action: http_pass host 127.0.0.1 port 8123
+    - name: proxy.example.com
+      action: https_proxy username USER password PASSWORD
+```
+
+- `tcp_pass` forwards decrypted TCP traffic; requires `host` and `port`, supports `connect_timeout` (default: `5s`).
+- `http_pass` forwards HTTP to a plaintext HTTP backend; requires `host`, defaults to port 80, preserves Host and sets forwarded headers.
+- `https_proxy` provides an HTTPS forward proxy using HTTP Basic proxy authentication. Both username and password are required.
+
+The HTTP-based termination actions use HTTP/1.1.
+
 ## tls default action
 
 Default action support all rules actions:
@@ -412,10 +456,11 @@ tls:
 
 The `raw_pass`, `bye_pass`, and `proxy_pass` actions support these timeout parameters:
 
-- `connect_timeout` limits connecting to the destination. With `proxy_pass`, it also limits connection through the proxy. The default is `5s`.
+- `connect_timeout` limits connecting to the destination or establishing the upstream proxy tunnel. The default is `5s`.
+- `proxy_connect_timeout` limits connecting to the upstream proxy for `proxy_pass`. The default is `5s`.
 - `response_timeout` limits waiting for the first response from the destination after forwarding the ClientHello. The default is `0`.
 
-Values use Go duration syntax, such as `250ms`, `3s`, or `1m`. Use `0` to disable the  timeout.
+Values use Go duration syntax, such as `250ms`, `3s`, or `1m`. Use `0` to disable the timeout. Positive integer values without a unit are interpreted as seconds.
 
 ```yaml
 tls:
@@ -426,7 +471,7 @@ tls:
 
 ## tls action list
 
-The `action` value can have multiple actions. The next action is used if the previous one returns an error.
+The `action` value can have multiple actions. The next action is used if the previous one returns a retryable error. Fallback stops after a TLS termination action has consumed the connection.
 
 ```yaml
 tls:
@@ -441,7 +486,9 @@ tls:
 
 # Module: Proxy
 
-Run HTTP proxy server. This module does not have its own rules. It uses the HTTP and TLS module rules.
+Run an unauthenticated HTTP forward proxy. Ordinary HTTP requests use HTTP rules; CONNECT requests use TLS rules and route by the ClientHello SNI, not the CONNECT authority. Arbitrary TCP tunnels are not supported. The `proxy_action` override applies to both inputs.
+
+Only expose this listener to trusted clients.
 You can choose not to run DNS, HTTP, and TLS servers and use pnproxy only as HTTP proxy server.
 
 ## proxy listen
@@ -453,6 +500,22 @@ proxy:
   listen: ":3128"
 ```
 
+# Module: API
+
+Enable the diagnostic HTTP API:
+
+```yaml
+api:
+  listen: "127.0.0.1:1984"
+```
+
+- `GET /api` - application information.
+- `GET /api/hosts` - cached host check results.
+- `GET /api/request` - request diagnostics.
+- `GET /api/stack` - stack diagnostics.
+
+The API has no built-in authentication. Bind it to loopback or restrict access to trusted clients.
+
 # Example
 
 ```yaml
@@ -460,21 +523,21 @@ log:
   level: info
 
 hosts:
-  # list of sited to block
+  # list of sites to block
   adblock: doubleclick.net googlesyndication.com
-  # forward some sited to proxy
+  # forward some sites to proxy
   proxy: twitter.com twimg.com t.co x.com
-  # auto-detect blocked sited via proxy server
-  error: http_get timeout 3 read_body 32000 status 403 status 451 proxy http://192.168.1.3:18080
+  # auto-detect blocked sites via proxy server
+  check: http_get timeout 3s read_size 32000 status_code 403 status_code 451 proxy http://192.168.1.3:18080
 
 dns:
   listen: ":53"
   rules:
-    # block this sited
+    # block these sites
     - name: adblock
       action: static address 127.0.0.1
-    # forward this sited to pnproxy server IP
-    - name: proxy error
+    # forward these sites to pnproxy server IP
+    - name: proxy proxy_ok proxy_status_ok
       action: static address 192.168.1.2
   default:
     action: doh provider google
@@ -483,14 +546,14 @@ http:
   listen: ":80"
   rules:
     # redirect HTTP requests to HTTPS
-    - name: proxy error
+    - name: proxy proxy_ok proxy_status_ok
       action: redirect scheme https
 
 tls:
   listen: ":443"
   rules:
-    # forward this sites to proxy server
-    - name: proxy error
+    # forward these sites to proxy server
+    - name: proxy proxy_ok proxy_status_ok
       action: proxy_pass proxy http://192.168.1.3:18080
 
 proxy:
@@ -550,4 +613,4 @@ networks:
 
 # Known bugs
 
-In rare cases, due to [HTTP/2 connection coalescing](https://blog.cloudflare.com/connection-coalescing-experiments) technology, some site may not work properly when using a TCP/TLS Layer 4 proxy. In HTTP proxy mode everything works fine. Everything works fine in Safari browser (it doesn't support this technology). In Firefox, this feature can be disabled - `network.http.http2.coalesce-hostnames`.
+In rare cases, due to [HTTP/2 connection coalescing](https://blog.cloudflare.com/connection-coalescing-experiments) technology, some site may not work properly when using a TCP/TLS Layer 4 proxy. HTTP proxy mode may help, but does not guarantee that all routing issues are avoided. In Firefox, connection coalescing can be disabled using `network.http.http2.coalesce-hostnames` where supported.
