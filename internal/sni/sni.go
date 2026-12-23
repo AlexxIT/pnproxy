@@ -9,31 +9,27 @@ import (
 const tlsClientHello = 1
 
 func readClientHello(r io.Reader) ([]byte, error) {
-	buf := make([]byte, 16*1024)
-
-	// read at least 5 bytes
-	n1, err := io.ReadAtLeast(r, buf, 6)
-	if err != nil {
+	var header [5]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, err
 	}
 
-	_ = buf[5]
-
-	if buf[0] != 0x16 && buf[5] != tlsClientHello {
+	n := int(binary.BigEndian.Uint16(header[3:]))
+	if header[0] != 0x16 || n < 4 || n > 16*1024 {
 		return nil, errors.New("tls: not a handshake")
 	}
 
-	n := 5 + (int(buf[3])<<8 | int(buf[4]))
-	if n1 >= n {
-		return buf[:n1], nil
-	}
-
-	n2, err := io.ReadAtLeast(r, buf[n1:], n-n1)
-	if err != nil {
+	// Read exactly one record, leaving subsequent data in the connection.
+	buf := make([]byte, len(header)+n)
+	copy(buf, header[:])
+	if _, err := io.ReadFull(r, buf[len(header):]); err != nil {
 		return nil, err
 	}
+	if buf[5] != tlsClientHello {
+		return nil, errors.New("tls: not a client hello")
+	}
 
-	return buf[:n1+n2], nil
+	return buf, nil
 }
 
 func parseSNI(hello []byte) string {
@@ -47,35 +43,35 @@ func parseSNI(hello []byte) string {
 	// uint16 - version
 	// [32]byte - random
 
-	helloLen := uint16(len(hello))
-	i := uint16(1 + 2 + 2 + 1 + 3 + 2 + 32) // session ID offset
+	helloLen := len(hello)
+	i := 1 + 2 + 2 + 1 + 3 + 2 + 32 // session ID offset
 
 	// byte - session ID length
 	if i+1 > helloLen {
 		return ""
 	}
-	sessionIDLen := uint16(hello[i])
+	sessionIDLen := int(hello[i])
 	i += 1 + sessionIDLen // cipher suites offset
 
 	// uint16 - cipher suites length
 	if i+2 > helloLen {
 		return ""
 	}
-	cipherSuitesLen := binary.BigEndian.Uint16(hello[i:])
+	cipherSuitesLen := int(binary.BigEndian.Uint16(hello[i:]))
 	i += 2 + cipherSuitesLen // compression methods offset
 
 	// byte - compression methods length
 	if i+1 > helloLen {
 		return ""
 	}
-	compressionMethodsLen := uint16(hello[i])
+	compressionMethodsLen := int(hello[i])
 	i += 1 + compressionMethodsLen // extensions offset
 
 	// uint16 - extensions length
 	if i+2 > helloLen {
 		return ""
 	}
-	extensionsLen := binary.BigEndian.Uint16(hello[i:])
+	extensionsLen := int(binary.BigEndian.Uint16(hello[i:]))
 
 	if i+2+extensionsLen > helloLen {
 		return ""
@@ -84,11 +80,11 @@ func parseSNI(hello []byte) string {
 }
 
 func parseExtensions(data []byte) string {
-	dataLen := uint16(len(data))
+	dataLen := len(data)
 
-	for i := uint16(0); i < dataLen-4; {
+	for i := 0; i+4 <= dataLen; {
 		extType := binary.BigEndian.Uint16(data[i:])
-		extLen := binary.BigEndian.Uint16(data[i+2:])
+		extLen := int(binary.BigEndian.Uint16(data[i+2:]))
 		i += 4
 
 		if i+extLen > dataLen {
@@ -107,13 +103,13 @@ func parseExtensions(data []byte) string {
 }
 
 func parseSNIExtension(data []byte) string {
-	dataLen := uint16(len(data))
+	dataLen := len(data)
 
 	if dataLen < 5 {
 		return ""
 	}
 
-	listLen := binary.BigEndian.Uint16(data)
+	listLen := int(binary.BigEndian.Uint16(data))
 	if listLen != dataLen-2 {
 		return ""
 	}
@@ -124,7 +120,7 @@ func parseSNIExtension(data []byte) string {
 		return ""
 	}
 
-	nameLen := binary.BigEndian.Uint16(data[3:])
+	nameLen := int(binary.BigEndian.Uint16(data[3:]))
 	if nameLen != dataLen-5 {
 		return ""
 	}
