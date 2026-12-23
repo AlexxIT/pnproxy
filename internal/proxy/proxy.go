@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"io"
 	"net"
 	"net/http"
@@ -53,7 +54,11 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 			log.Warn().Err(err).Caller().Send()
 			return
 		}
-		sni.Handle(&bufferedConn{Conn: src, reader: rw.Reader}, true)
+		if rw.Reader.Buffered() > 0 {
+			src = &bufferedConn{Conn: src, reader: rw.Reader}
+		}
+
+		sni.Handle(src, true)
 	} else {
 		r.RequestURI = ""
 
@@ -63,9 +68,22 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 
 type bufferedConn struct {
 	net.Conn
-	reader io.Reader
+	reader *bufio.Reader
 }
 
 func (c *bufferedConn) Read(p []byte) (int, error) {
+	if c.reader.Buffered() == 0 {
+		return c.Conn.Read(p)
+	}
 	return c.reader.Read(p)
+}
+
+// WriteTo drains buffered data before copying from the underlying connection.
+func (c *bufferedConn) WriteTo(w io.Writer) (int64, error) {
+	return c.reader.WriteTo(w)
+}
+
+// ReadFrom preserves the underlying connection's fast path for writes.
+func (c *bufferedConn) ReadFrom(r io.Reader) (int64, error) {
+	return io.Copy(c.Conn, r)
 }
