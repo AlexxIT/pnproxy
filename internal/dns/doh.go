@@ -3,6 +3,7 @@ package dns
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -98,6 +99,11 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer res.Body.Close()
+
+	// DoH responses with an HTTP error status do not contain a DNS reply.
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, fmt.Errorf("doh: unexpected HTTP status: %s", res.Status)
+	}
 
 	return io.ReadAll(res.Body)
 }
