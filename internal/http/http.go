@@ -161,7 +161,8 @@ func handleRedirect(params url.Values) http.HandlerFunc {
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		s := fmt.Sprintf("%s://%s%s", scheme, r.Host, r.RequestURI)
+		// Preserve the path and query even when the proxy clears RequestURI.
+		s := fmt.Sprintf("%s://%s%s", scheme, r.Host, r.URL.RequestURI())
 		w.Header().Add("Location", s)
 		w.WriteHeader(code)
 	}
