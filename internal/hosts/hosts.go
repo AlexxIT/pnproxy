@@ -39,6 +39,13 @@ func Init() {
 			httpGet = &HostChecker{Handler: handleHttpGet(params)}
 		default:
 			for _, host := range fields {
+				if previous, ok := static[host]; ok && previous != name {
+					log.Warn().Msgf("[hosts] conflicting names for host %s: %s and %s", host, previous, name)
+					if previous < name {
+						continue
+					}
+				}
+
 				static[host] = name
 			}
 		}
