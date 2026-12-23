@@ -70,6 +70,9 @@ func Handle(w http.ResponseWriter, r *http.Request, isProxy bool) {
 	handler, rule := findHandler(domain, isProxy)
 	if handler == nil {
 		log.Warn().Msgf("[http] skip remote_addr=%s domain=%s", r.RemoteAddr, domain)
+
+		// Reject requests without a matching action.
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 
