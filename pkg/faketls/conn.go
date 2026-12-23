@@ -43,11 +43,11 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if header[0] != 0x17 || header[1] != 3 || header[2] != 3 {
 			return 0, errRecord
 		}
-		c.remaining = size
 		size := int(binary.BigEndian.Uint16(header[3:]))
 		if size > maxRecordSize {
 			return 0, errRecord
 		}
+		c.remaining = size
 	}
 
 	if len(p) > c.remaining {

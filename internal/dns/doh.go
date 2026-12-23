@@ -6,14 +6,13 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sync"
 	"time"
 )
 
 type dohConn struct {
 	server   string
 	deadline time.Time
-	pool     sync.Pool
+	request  []byte
 }
 
 func newDoHConn(server string) *dohConn {
@@ -24,11 +23,12 @@ func newDoHConn(server string) *dohConn {
 }
 
 func (d *dohConn) Read(b []byte) (n int, err error) {
-	req, ok := d.pool.Get().([]byte)
-	if !ok {
+	if d.request == nil {
 		return 0, io.EOF
 	}
 
+	req := d.request
+	d.request = nil
 	res, err := d.query(req)
 	if err != nil {
 		return 0, err
@@ -38,7 +38,7 @@ func (d *dohConn) Read(b []byte) (n int, err error) {
 }
 
 func (d *dohConn) Write(b []byte) (n int, err error) {
-	d.pool.Put(b)
+	d.request = bytes.Clone(b)
 	return len(b), nil
 }
 
@@ -97,6 +97,7 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer res.Body.Close()
 
 	return io.ReadAll(res.Body)
 }

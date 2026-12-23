@@ -66,7 +66,7 @@ func request(url string) any {
 	switch req.URL.Scheme {
 	case "http":
 		rec := httptest.NewRecorder()
-		ihttp.Handle(rec, req)
+		ihttp.Handle(rec, req, true)
 		res = rec.Result()
 	case "https":
 		transport := &http.Transport{
