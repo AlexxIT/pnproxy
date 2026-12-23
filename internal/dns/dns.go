@@ -171,6 +171,16 @@ func dialDOT(params url.Values) dialFunc {
 
 func dialDOH(params url.Values) dialFunc {
 	address := server(params)
+
+	// Build the DoH URL once during initialization.
+	if ip := net.ParseIP(address); ip != nil {
+		address = ip.String()
+		if ip.To4() == nil {
+			address = "[" + address + "]"
+		}
+		address = "https://" + address + "/dns-query"
+	}
+
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return newDoHConn(address), nil
 	}

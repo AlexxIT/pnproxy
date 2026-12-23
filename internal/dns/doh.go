@@ -17,9 +17,6 @@ type dohConn struct {
 }
 
 func newDoHConn(server string) *dohConn {
-	if net.ParseIP(server) != nil {
-		server = "https://" + server + "/dns-query"
-	}
 	return &dohConn{server: server}
 }
 
