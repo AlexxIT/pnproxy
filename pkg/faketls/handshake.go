@@ -98,6 +98,13 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 	if _, ok := s.seen[random]; ok {
 		return 0, ErrHandshake
 	}
+
+	// Bound memory usage without evicting unexpired replay entries.
+	const maxReplayEntries = 65536
+	if len(s.seen) >= maxReplayEntries {
+		return 0, ErrHandshake
+	}
+
 	s.seen[random] = time.Unix(unix+600, 0)
 	return suite, nil
 }
