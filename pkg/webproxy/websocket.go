@@ -65,6 +65,19 @@ func runWebSocket(conn *websocket.Conn, s *session) {
 				if err != nil {
 					return
 				}
+				// Drain ready frames without delaying the first frame.
+				for n := 1; n < maxBatchFrames && len(b) <= maxCarrierBatch-maxFramePayload-frameHeaderSize; n++ {
+					select {
+					case next := <-s.output:
+						b, err = appendFrame(b, next, false)
+						if err != nil {
+							return
+						}
+					default:
+						goto send
+					}
+				}
+			send:
 				if err = conn.SetWriteDeadline(time.Now().Add(carrierWriteTimeout)); err != nil {
 					return
 				}

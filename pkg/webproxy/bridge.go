@@ -32,6 +32,7 @@ func serveBridge(w http.ResponseWriter, bootstrap string) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-DNS-Prefetch-Control", "off")
+	h.Set("Permissions-Policy", "autoplay=(), camera=(), microphone=(), geolocation=(), display-capture=(), payment=(), usb=(), clipboard-read=(), clipboard-write=()")
 	h.Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; connect-src 'self'; frame-ancestors http://127.0.0.1:*; script-src 'nonce-"+nonce+"'; sandbox allow-same-origin allow-scripts")
 
 	_ = bridgeTemplate.Execute(w, struct {

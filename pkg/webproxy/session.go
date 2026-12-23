@@ -11,7 +11,6 @@ import (
 
 const (
 	maxSessionStreams = 64
-	maxSessionIDs     = 65536
 	maxQueuedFrames   = 128
 	maxCarrierBatch   = 2 << 20
 )
@@ -32,7 +31,7 @@ type session struct {
 	dial    func(context.Context) (net.Conn, error)
 	mu      sync.Mutex
 	streams map[uint32]*sessionStream
-	used    map[uint32]struct{}
+	used    []uint64
 	output  chan frame
 }
 
@@ -46,7 +45,6 @@ func newSession(address string) *session {
 			return dialer.DialContext(ctx, "tcp", address)
 		},
 		streams: make(map[uint32]*sessionStream),
-		used:    make(map[uint32]struct{}),
 		output:  make(chan frame, maxQueuedFrames),
 	}
 }
@@ -118,10 +116,13 @@ func (s *session) handle(f frame) error {
 	st := s.streams[f.streamID]
 	switch f.typ {
 	case frameOpen:
-		if _, ok := s.used[f.streamID]; ok || len(s.used) >= maxSessionIDs {
+		if s.used == nil {
+			s.used = make([]uint64, 1<<18)
+		}
+		if s.used[f.streamID/64]&(uint64(1)<<(f.streamID%64)) != 0 {
 			return errSession
 		}
-		s.used[f.streamID] = struct{}{}
+		s.used[f.streamID/64] |= uint64(1) << (f.streamID % 64)
 		if len(s.streams) >= maxSessionStreams {
 			select {
 			case s.output <- frame{typ: frameClose, streamID: f.streamID}:
@@ -140,7 +141,7 @@ func (s *session) handle(f frame) error {
 		go s.run(f.streamID, st)
 	case frameData, frameWindow, frameClose:
 		if st == nil {
-			if _, ok := s.used[f.streamID]; ok {
+			if s.used != nil && s.used[f.streamID/64]&(uint64(1)<<(f.streamID%64)) != 0 {
 				return nil
 			}
 			return errSession
@@ -150,13 +151,13 @@ func (s *session) handle(f frame) error {
 			if len(f.payload) > int(st.credit) {
 				return errWindow
 			}
-			select {
-			// Copy DATA before retaining it beyond the carrier batch.
-			case st.writes <- append([]byte(nil), f.payload...):
-				st.credit -= uint32(len(f.payload))
-			default:
-				return errSession
-			}
+			// Reserve credit before releasing the lock. The writer needs the
+			// same lock to return credit while the queue is full.
+			st.credit -= uint32(len(f.payload))
+			s.mu.Unlock()
+			err := s.queueWrite(st, f.payload)
+			s.mu.Lock()
+			return err
 		case frameWindow:
 			if st.stream == nil {
 				return errWindow
@@ -230,5 +231,21 @@ func (s *session) run(id uint32, st *sessionStream) {
 		if err != nil {
 			return
 		}
+	}
+}
+
+// queueWrite waits for temporary backend backpressure without holding s.mu.
+func (s *session) queueWrite(st *sessionStream, payload []byte) error {
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-s.ctx.Done():
+		return net.ErrClosed
+	case <-st.done:
+		return nil
+	case st.writes <- append([]byte(nil), payload...):
+		return nil
+	case <-timer.C:
+		return errSession
 	}
 }

@@ -41,7 +41,16 @@
     async function start(value) {
         const hello = new Uint8Array(value);
         if (hello.length !== 9 || hello[0] !== 16 || hello[1] || hello[2] || hello[3] || hello[4] || hello[5] || hello[6] || hello[7] !== 1 || hello[8] !== 1) throw Error('hello');
-        const response = await request('/api/v1/session', 'POST', bootstrap, value);
+        const deadline = Date.now() + 90000;
+        let response;
+        for (;;) {
+            response = await request('/api/v1/session', 'POST', bootstrap, value);
+            if (response.status !== 503) break;
+            const delay = Math.max(1, Number(response.headers.get('Retry-After')) || 1) * 1000;
+            if (Date.now() + delay > deadline) throw Error('session timeout');
+            await new Promise(resolve => setTimeout(resolve, delay));
+            if (closed) return;
+        }
         if (!response.ok || response.headers.get('X-Carrier-Mode') !== 'websocket') throw Error('session');
         token = response.headers.get('X-Session-Token');
         if (!/^[A-Za-z0-9_-]{43}$/.test(token || '')) throw Error('token');
