@@ -171,6 +171,7 @@ func handleTransport(transport http.RoundTripper) http.HandlerFunc {
 		res, err := transport.RoundTrip(r)
 		if err != nil {
 			log.Warn().Err(err).Caller().Send()
+			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
 		defer res.Body.Close()
