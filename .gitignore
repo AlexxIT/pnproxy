@@ -5,3 +5,4 @@ pnproxy.yaml
 pnproxy_linux*
 pnproxy_mac*
 pnproxy_win*
+pnproxy_freebsd*

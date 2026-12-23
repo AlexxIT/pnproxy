@@ -5,7 +5,7 @@ PLATFORM_TARGETS := \
 	build_darwin_amd64 build_darwin_arm64 \
 	build_freebsd_amd64 build_freebsd_arm64
 
-.PHONY: build run test vet update build_all build_release $(PLATFORM_TARGETS)
+.PHONY: build run test test_race_amd64 vet update build_all build_release $(PLATFORM_TARGETS)
 .NOTPARALLEL: build_all build_release
 
 build:
