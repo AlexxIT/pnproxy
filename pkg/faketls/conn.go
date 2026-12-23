@@ -43,8 +43,9 @@ func (c *Conn) Read(p []byte) (int, error) {
 		if header[0] != 0x17 || header[1] != 3 || header[2] != 3 {
 			return 0, errRecord
 		}
-		c.remaining = int(binary.BigEndian.Uint16(header[3:]))
-		if c.remaining > maxRecordSize {
+		c.remaining = size
+		size := int(binary.BigEndian.Uint16(header[3:]))
+		if size > maxRecordSize {
 			return 0, errRecord
 		}
 	}
@@ -61,11 +62,17 @@ func (c *Conn) Write(p []byte) (int, error) {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
+	if len(p) == 0 {
+		return 0, nil
+	}
+
+	// Reuse the record buffer for the entire write.
+	buf := make([]byte, 5+min(len(p), maxRecordSize))
 	n := 0
 	for len(p) > 0 {
 		size := min(len(p), maxRecordSize)
 		// Application data records carry the original obfuscated bytes.
-		b := make([]byte, 5+size)
+		b := buf[:5+size]
 		b[0], b[1], b[2] = 0x17, 3, 3
 		binary.BigEndian.PutUint16(b[3:], uint16(size))
 		copy(b[5:], p[:size])

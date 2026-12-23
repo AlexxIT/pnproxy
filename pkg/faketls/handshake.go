@@ -18,9 +18,10 @@ var ErrHandshake = errors.New("faketls: invalid handshake")
 
 // Server authenticates Fake TLS clients and tracks replayed handshakes.
 type Server struct {
-	secret [16]byte
-	mu     sync.Mutex
-	seen   map[[32]byte]time.Time
+	secret      [16]byte
+	mu          sync.Mutex
+	seen        map[[32]byte]time.Time
+	nextCleanup time.Time
 }
 
 // NewServer creates a server for the given MTProxy secret.
@@ -84,10 +85,15 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 	copy(random[:], hello[11:43])
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, expiry := range s.seen {
-		if !now.Before(expiry) {
-			delete(s.seen, k)
+
+	// Avoid scanning the replay cache on every handshake.
+	if !now.Before(s.nextCleanup) {
+		for k, expiry := range s.seen {
+			if !now.Before(expiry) {
+				delete(s.seen, k)
+			}
 		}
+		s.nextCleanup = now.Add(time.Minute)
 	}
 	if _, ok := s.seen[random]; ok {
 		return 0, ErrHandshake
@@ -97,7 +103,7 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 }
 
 // Handshake authenticates the already-read ClientHello and writes ServerHello.
-// Once it succeeds, the caller must not fall back to another protocol.
+// Only ErrHandshake permits falling back to another protocol.
 func (s *Server) Handshake(conn net.Conn, hello []byte) (*Conn, error) {
 	suite, err := s.authenticate(hello, time.Now())
 	if err != nil {
