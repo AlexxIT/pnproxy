@@ -2,8 +2,10 @@ package hosts
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,8 +18,10 @@ type HostChecker struct {
 
 func (h *HostChecker) MarshalJSON() ([]byte, error) {
 	h.cacheMu.Lock()
-	defer h.cacheMu.Unlock()
-	return json.Marshal(h.cache)
+	cache := maps.Clone(h.cache)
+	h.cacheMu.Unlock()
+
+	return json.Marshal(cache)
 }
 
 func (h *HostChecker) CheckHost(host string) int {
@@ -27,13 +31,14 @@ func (h *HostChecker) CheckHost(host string) int {
 
 	now := time.Now()
 	if now.Before(item.deadline) {
-		return item.status
+		return int(item.status.Load())
 	}
 
 	item.deadline = now.Add(time.Hour)
-	item.status = h.Handler(host)
+	status := h.Handler(host)
+	item.status.Store(int64(status))
 
-	return item.status
+	return status
 }
 
 func (h *HostChecker) getItem(host string) *hostItem {
@@ -106,10 +111,10 @@ func statusName(status int) string {
 type hostItem struct {
 	mu       sync.Mutex
 	deadline time.Time
-	status   int
+	status   atomic.Int64
 }
 
 func (h *hostItem) MarshalJSON() ([]byte, error) {
-	s := statusName(h.status)
+	s := statusName(int(h.status.Load()))
 	return json.Marshal(s)
 }
