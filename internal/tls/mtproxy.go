@@ -43,6 +43,8 @@ func handleMTProxy(params url.Values) handlerFunc {
 		if err != nil {
 			return errors.Join(errTLSConsumed, err)
 		}
+		//noinspection GoUnhandledErrorResult
+		defer dst.Close()
 
 		ioCopy(dst, conn)
 		return nil
