@@ -359,6 +359,45 @@ tls:
       action: proxy_pass proxy http://user1:pasw1@123.123.123.123:3128
 ```
 
+## tls action: mtproxy_pass
+
+Accepts Telegram MTProxy connections using Fake TLS and forwards the unwrapped stream to an ordinary MTProxy server.
+
+```yaml
+tls:
+  listen: ":443"
+  rules:
+    - name: www.microsoft.com
+      action:
+        - mtproxy_pass host 127.0.0.1 port 8888 secret YOUR_SECRET
+        - raw_pass
+```
+
+- `secret` - 16-byte secret in HEX, shared with the backend MTProxy.
+- `connect_timeout` - backend connection timeout (default - `5s`).
+- `raw_pass` - optional fallback for ordinary TLS connections.
+
+Generate a secret and run [MTProxy](https://github.com/TelegramMessenger/MTProxy) on the same host:
+
+```shell
+SECRET=$(openssl rand -hex 16)
+echo "$SECRET"
+docker run -d --name mtproxy -p 127.0.0.1:8888:443 -e SECRET="$SECRET" telegrammessenger/proxy:latest
+```
+
+Replace `YOUR_SECRET` in the configuration with the generated secret.
+Generate a Telegram proxy link using the public address of pnproxy:
+
+```shell
+HOST=YOUR_SERVER_IP
+DOMAIN=www.microsoft.com
+DOMAIN_HEX=$(printf '%s' "$DOMAIN" | xxd -p -c 256)
+echo "tg://proxy?server=$HOST&port=443&secret=ee${SECRET}${DOMAIN_HEX}"
+```
+
+The domain in the client secret must match the TLS rule. No TLS certificate is required for this action.
+If pnproxy runs in Docker, use the backend container address and port instead of the host loopback address.
+
 ## tls default action
 
 Default action support all rules actions:
