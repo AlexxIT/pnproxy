@@ -18,11 +18,15 @@ func Init() {
 		HTTP struct {
 			Listen string `yaml:"listen"`
 			Rules  []struct {
-				Name   string `yaml:"name"`
-				Action string `yaml:"action"`
+				Name         string `yaml:"name"`
+				Action       string `yaml:"action"`
+				ListenAction string `yaml:"listen_action"`
+				ProxyAction  string `yaml:"proxy_action"`
 			}
 			Default struct {
-				Action string `yaml:"action"`
+				Action       string `yaml:"action"`
+				ListenAction string `yaml:"listen_action"`
+				ProxyAction  string `yaml:"proxy_action"`
 			} `yaml:"default"`
 		} `yaml:"http"`
 	}
@@ -32,31 +36,32 @@ func Init() {
 	app.LoadConfig(&cfg)
 
 	for _, rule := range cfg.HTTP.Rules {
-		handler := parseAction(rule.Action)
-		if handler == nil {
-			log.Warn().Msgf("[http] wrong action: %s", rule.Action)
+		listen, proxy := parseActions(rule.Action, rule.ListenAction, rule.ProxyAction)
+		if listen == nil && proxy == nil {
+			log.Warn().Msgf("[http] wrong actions for rule: %s", rule.Name)
 			continue
 		}
 
 		for _, name := range strings.Fields(rule.Name) {
-			handlers[name] = handler
+			handlers[name] = handlerRule{listen: listen, proxy: proxy}
 		}
 	}
 
-	defaultHandler = parseAction(cfg.HTTP.Default.Action)
+	listen, proxy := parseActions(cfg.HTTP.Default.Action, cfg.HTTP.Default.ListenAction, cfg.HTTP.Default.ProxyAction)
+	defaultHandler = handlerRule{listen: listen, proxy: proxy}
 
 	if cfg.HTTP.Listen != "" {
 		go serve(cfg.HTTP.Listen)
 	}
 }
 
-func Handle(w http.ResponseWriter, r *http.Request) {
+func Handle(w http.ResponseWriter, r *http.Request, isProxy bool) {
 	domain := r.Host
 	if i := strings.IndexByte(r.Host, ':'); i > 0 {
 		domain = domain[:i]
 	}
 
-	handler, rule := findHandler(domain)
+	handler, rule := findHandler(domain, isProxy)
 	if handler == nil {
 		log.Warn().Msgf("[http] skip remote_addr=%s domain=%s", r.RemoteAddr, domain)
 		return
@@ -67,31 +72,61 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 	handler(w, r)
 }
 
-var handlers = map[string]http.HandlerFunc{}
-var defaultHandler http.HandlerFunc
+type handlerRule struct {
+	listen http.HandlerFunc
+	proxy  http.HandlerFunc
+}
 
-func findHandler(host string) (http.HandlerFunc, string) {
-	if handler := handlers[host]; handler != nil {
+func (r handlerRule) handler(isProxy bool) http.HandlerFunc {
+	if isProxy {
+		return r.proxy
+	}
+
+	return r.listen
+}
+
+var handlers = map[string]handlerRule{}
+var defaultHandler handlerRule
+
+func findHandler(host string, isProxy bool) (http.HandlerFunc, string) {
+	if handler := handlers[host].handler(isProxy); handler != nil {
 		return handler, host
 	}
 
 	rule := hosts.Resolve(host)
-	if handler := handlers[rule]; handler != nil {
+	if handler := handlers[rule].handler(isProxy); handler != nil {
 		return handler, rule
 	}
 
-	return defaultHandler, "default"
+	return defaultHandler.handler(isProxy), "default"
 }
 
 func serve(address string) {
 	log.Info().Msgf("[http] listen=%s", address)
 	srv := &http.Server{
-		Addr:    address,
-		Handler: http.HandlerFunc(Handle),
+		Addr: address,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Handle(w, r, false)
+		}),
 	}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}
+}
+
+// parseActions uses the common action for both inputs unless overridden.
+func parseActions(action, listen, proxy string) (http.HandlerFunc, http.HandlerFunc) {
+	common := parseAction(action)
+	listenHandler, proxyHandler := common, common
+
+	if listen != "" {
+		listenHandler = parseAction(listen)
+	}
+	if proxy != "" {
+		proxyHandler = parseAction(proxy)
+	}
+
+	return listenHandler, proxyHandler
 }
 
 func parseAction(raw string) http.HandlerFunc {

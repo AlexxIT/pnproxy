@@ -45,10 +45,10 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 			log.Warn().Err(err).Caller().Send()
 			return
 		}
-		sni.Handle(src)
+		sni.Handle(src, true)
 	} else {
 		r.RequestURI = ""
 
-		ihttp.Handle(w, r)
+		ihttp.Handle(w, r, true)
 	}
 }

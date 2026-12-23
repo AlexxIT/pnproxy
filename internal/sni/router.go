@@ -13,7 +13,7 @@ const defaultMaxConcurrent = 1024
 
 var activeConnections atomic.Int32
 
-func Handle(src net.Conn) {
+func Handle(src net.Conn, isProxy bool) {
 	//noinspection GoUnhandledErrorResult
 	defer src.Close()
 	defer activeConnections.Add(-1)
@@ -40,7 +40,7 @@ func Handle(src net.Conn) {
 		return
 	}
 
-	handler, rule := findHandler(domain)
+	handler, rule := findHandler(domain, isProxy)
 	if handler == nil {
 		log.Warn().Msgf("[tls] skip remote_addr=%s domain=%s", remote, domain)
 		return
@@ -59,27 +59,40 @@ func Handle(src net.Conn) {
 
 type HandlerFunc func(src net.Conn, host string, hello []byte) error
 
-var handlers = map[string]HandlerFunc{}
-var defaultHandler HandlerFunc
+type handlerRule struct {
+	listen HandlerFunc
+	proxy  HandlerFunc
+}
 
-func findHandler(host string) (HandlerFunc, string) {
-	if handler := handlers[host]; handler != nil {
+func (r handlerRule) handler(isProxy bool) HandlerFunc {
+	if isProxy {
+		return r.proxy
+	}
+
+	return r.listen
+}
+
+var handlers = map[string]handlerRule{}
+var defaultHandler handlerRule
+
+func findHandler(host string, isProxy bool) (HandlerFunc, string) {
+	if handler := handlers[host].handler(isProxy); handler != nil {
 		return handler, host
 	}
 
 	rule := hosts.Resolve(host)
-	if handler := handlers[rule]; handler != nil {
+	if handler := handlers[rule].handler(isProxy); handler != nil {
 		return handler, rule
 	}
 
-	return defaultHandler, "default"
+	return defaultHandler.handler(isProxy), "default"
 }
 
-// Register adds a handler for a domain or hosts rule.
-func Register(name string, handler HandlerFunc) {
-	handlers[name] = handler
+// Register adds handlers for a domain or hosts rule.
+func Register(name string, listen, proxy HandlerFunc) {
+	handlers[name] = handlerRule{listen: listen, proxy: proxy}
 }
 
-func SetDefault(handler HandlerFunc) {
-	defaultHandler = handler
+func SetDefault(listen, proxy HandlerFunc) {
+	defaultHandler = handlerRule{listen: listen, proxy: proxy}
 }

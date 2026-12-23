@@ -24,11 +24,15 @@ func Init() {
 			ACME   acmeConfig `yaml:"acme"`
 			Listen string     `yaml:"listen"`
 			Rules  []struct {
-				Name   string `yaml:"name"`
-				Action any    `yaml:"action"`
+				Name         string `yaml:"name"`
+				Action       any    `yaml:"action"`
+				ListenAction any    `yaml:"listen_action"`
+				ProxyAction  any    `yaml:"proxy_action"`
 			}
 			Default struct {
-				Action any `yaml:"action"`
+				Action       any `yaml:"action"`
+				ListenAction any `yaml:"listen_action"`
+				ProxyAction  any `yaml:"proxy_action"`
 			} `yaml:"default"`
 		} `yaml:"tls"`
 	}
@@ -40,18 +44,19 @@ func Init() {
 	serverTLSConfig = cfg.TLS.ACME.TLSConfig()
 
 	for _, rule := range cfg.TLS.Rules {
-		handler := parseAction(rule.Action)
-		if handler == nil {
-			log.Warn().Msgf("[tls] wrong action: %s", rule.Action)
+		listen, proxy := parseActions(rule.Action, rule.ListenAction, rule.ProxyAction)
+		if listen == nil && proxy == nil {
+			log.Warn().Msgf("[tls] wrong actions for rule: %s", rule.Name)
 			continue
 		}
 
 		for _, name := range strings.Fields(rule.Name) {
-			sni.Register(name, handler)
+			sni.Register(name, listen, proxy)
 		}
 	}
 
-	sni.SetDefault(parseAction(cfg.TLS.Default.Action))
+	listen, proxy := parseActions(cfg.TLS.Default.Action, cfg.TLS.Default.ListenAction, cfg.TLS.Default.ProxyAction)
+	sni.SetDefault(listen, proxy)
 
 	if cfg.TLS.Listen != "" {
 		go serve(cfg.TLS.Listen)
@@ -61,7 +66,7 @@ func Init() {
 type handlerFunc = sni.HandlerFunc
 
 func Handle(src net.Conn) {
-	sni.Handle(src)
+	sni.Handle(src, false)
 }
 
 func serve(address string) {
@@ -81,6 +86,21 @@ func serve(address string) {
 		}
 		go Handle(conn)
 	}
+}
+
+// parseActions uses the common action for both inputs unless overridden.
+func parseActions(action, listen, proxy any) (handlerFunc, handlerFunc) {
+	common := parseAction(action)
+	listenHandler, proxyHandler := common, common
+
+	if listen != nil {
+		listenHandler = parseAction(listen)
+	}
+	if proxy != nil {
+		proxyHandler = parseAction(proxy)
+	}
+
+	return listenHandler, proxyHandler
 }
 
 func parseAction(raw any) handlerFunc {
