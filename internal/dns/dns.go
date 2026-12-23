@@ -162,7 +162,12 @@ func dialDNS(params url.Values) dialFunc {
 }
 
 func dialDOT(params url.Values) dialFunc {
-	dialer := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}}
+	dialer := tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: 5 * time.Second},
+		Config: &tls.Config{
+			ClientSessionCache: tls.NewLRUClientSessionCache(1),
+		},
+	}
 	address := net.JoinHostPort(server(params), "853")
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dialer.DialContext(ctx, "tcp", address)
