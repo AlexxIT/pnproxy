@@ -90,7 +90,7 @@ func request(url string) any {
 	}
 
 	if res != nil {
-		result.URL = res.Request.URL.String()
+		result.URL = req.URL.String()
 		result.Proto = res.Proto
 		result.StatusCode = res.StatusCode
 		if location := res.Header.Get("Location"); location != "" {
