@@ -17,9 +17,11 @@ func TestStreamCredit(t *testing.T) {
 	if err != nil || string(f.payload) != "abc" || s.sendCredit != initialWindow-3 {
 		t.Fatalf("read: %v %v", f, err)
 	}
+
 	if err = s.grant(4); err != errWindow {
 		t.Fatal("accepted excess credit")
 	}
+
 	if err = s.grant(3); err != nil {
 		t.Fatal(err)
 	}

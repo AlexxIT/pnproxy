@@ -49,6 +49,7 @@ func serveWebSocket(w http.ResponseWriter, r *http.Request, s *session, protocol
 }
 
 func runWebSocket(conn *websocket.Conn, s *session) {
+	// A single writer serializes outgoing carrier messages.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -80,6 +81,7 @@ func runWebSocket(conn *websocket.Conn, s *session) {
 		<-done
 	}()
 
+	// The HTTP handler owns the carrier reader until the session ends.
 	for {
 		var b []byte
 		if err := binaryCodec.Receive(conn, &b); err != nil {

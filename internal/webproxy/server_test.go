@@ -18,6 +18,7 @@ func TestServerWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer backend.Close()
 	go func() {
 		conn, err := backend.Accept()
@@ -32,6 +33,7 @@ func TestServerWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	s := handler.(*server)
 	srv := httptest.NewServer(handler)
 	defer srv.Close()
@@ -69,6 +71,7 @@ func TestServerWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	create := func() string {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/session", bytes.NewReader(hello))
@@ -95,10 +98,12 @@ func TestServerWebSocket(t *testing.T) {
 		}
 		return resp.Header.Get("X-Session-Token")
 	}
+
 	token := create()
 	if token == "" || create() != token {
 		t.Fatal("bootstrap retry is not idempotent")
 	}
+
 	protocol := "tproxy-v1." + token
 	cfg, err := websocket.NewConfig("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws", srv.URL)
 	if err != nil {
@@ -110,10 +115,12 @@ func TestServerWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
+
 	payload := []byte("hello MTProxy")
 	batch, err := appendFrame(nil, frame{typ: frameOpen, streamID: 1}, true)
 	if err != nil {
@@ -123,6 +130,7 @@ func TestServerWebSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if err := binaryCodec.Send(conn, batch); err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +157,7 @@ func TestServerWebSocket(t *testing.T) {
 			}
 		}
 	}
+
 	if !bytes.Equal(echoed, payload) {
 		t.Fatalf("echo: %q", echoed)
 	}

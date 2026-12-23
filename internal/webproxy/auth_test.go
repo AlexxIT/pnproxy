@@ -29,9 +29,11 @@ func TestTokenSigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if !s.valid(tokenBootstrap, token) || s.valid(tokenSession, token) {
 		t.Fatal("invalid token kind validation")
 	}
+
 	if s.valid(tokenBootstrap, token+"=") {
 		t.Fatal("accepted noncanonical token")
 	}
@@ -39,6 +41,7 @@ func TestTokenSigner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if other.valid(tokenBootstrap, token) {
 		t.Fatal("accepted foreign token")
 	}

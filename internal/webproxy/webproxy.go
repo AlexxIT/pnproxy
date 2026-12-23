@@ -9,6 +9,7 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// Init starts the standalone WEB proxy listener when configured.
 func Init() {
 	var cfg struct {
 		WebProxy struct {
@@ -47,6 +48,7 @@ func serve(address string, handler http.Handler) {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}

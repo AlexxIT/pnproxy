@@ -16,6 +16,7 @@ const (
 
 var errWindow = errors.New("webproxy: invalid stream window")
 
+// stream manages TCP I/O and flow-control credit in both directions.
 type stream struct {
 	id         uint32
 	conn       net.Conn
@@ -27,7 +28,12 @@ type stream struct {
 }
 
 func newStream(id uint32, conn net.Conn) *stream {
-	s := &stream{id: id, conn: conn, sendCredit: initialWindow, recvCredit: initialWindow}
+	s := &stream{
+		id:         id,
+		conn:       conn,
+		sendCredit: initialWindow,
+		recvCredit: initialWindow,
+	}
 	s.ready = sync.NewCond(&s.mu)
 	return s
 }
@@ -60,12 +66,14 @@ func (s *stream) write(p []byte) (frame, error) {
 		s.mu.Unlock()
 		return frame{}, net.ErrClosed
 	}
+
 	if len(p) == 0 || len(p) > int(s.recvCredit) {
 		s.mu.Unlock()
 		return frame{}, errWindow
 	}
 	s.recvCredit -= uint32(len(p))
 	s.mu.Unlock()
+
 	_ = s.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	n, err := s.conn.Write(p)
 	_ = s.conn.SetWriteDeadline(time.Time{})
@@ -73,10 +81,12 @@ func (s *stream) write(p []byte) (frame, error) {
 		s.close()
 		return frame{}, err
 	}
+
 	if n != len(p) {
 		s.close()
 		return frame{}, io.ErrShortWrite
 	}
+
 	s.mu.Lock()
 	s.recvCredit += uint32(n)
 	s.mu.Unlock()
@@ -90,12 +100,15 @@ func (s *stream) read() (frame, error) {
 	for s.sendCredit == 0 && !s.closed {
 		s.ready.Wait()
 	}
+
 	if s.closed {
 		s.mu.Unlock()
 		return frame{}, net.ErrClosed
 	}
+
 	size := min(s.sendCredit, uint32(streamChunk))
 	s.mu.Unlock()
+
 	p := make([]byte, size)
 	n, err := s.conn.Read(p)
 	s.mu.Lock()
@@ -104,5 +117,6 @@ func (s *stream) read() (frame, error) {
 	if n != 0 {
 		return frame{typ: frameData, streamID: s.id, payload: p[:n]}, err
 	}
+
 	return frame{}, err
 }

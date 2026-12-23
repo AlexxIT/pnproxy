@@ -9,9 +9,12 @@ import (
 	"time"
 )
 
-const bootstrapTTL = 2 * time.Minute
-const maxPendingSessions = 128
+const (
+	bootstrapTTL       = 2 * time.Minute
+	maxPendingSessions = 128
+)
 
+// bootstrap retains the session token so creation can be retried.
 type bootstrap struct {
 	expires time.Time
 	token   string
@@ -32,6 +35,7 @@ type server struct {
 	sessions   map[string]*relaySession
 }
 
+// NewHandler creates a WEB proxy handler for a fixed MTProxy backend.
 func NewHandler(address, secret string) (http.Handler, error) {
 	key, err := parseSecret(secret)
 	if err != nil {
@@ -41,7 +45,14 @@ func NewHandler(address, secret string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &server{address: address, secret: key, signer: signer, bootstraps: make(map[string]*bootstrap), sessions: make(map[string]*relaySession)}, nil
+
+	return &server{
+		address:    address,
+		secret:     key,
+		signer:     signer,
+		bootstraps: make(map[string]*bootstrap),
+		sessions:   make(map[string]*relaySession),
+	}, nil
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,12 +75,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// prune removes expired bootstrap tokens and unclaimed sessions.
+// The caller must hold s.mu.
 func (s *server) prune(now time.Time) {
 	for token, b := range s.bootstraps {
 		if !now.Before(b.expires) {
 			delete(s.bootstraps, token)
 		}
 	}
+
 	for token, entry := range s.sessions {
 		if !entry.claimed && !now.Before(entry.expires) {
 			entry.session.close()
@@ -84,11 +98,13 @@ func (s *server) bridge(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	host = strings.ToLower(host)
+
 	q := r.URL.Query()
 	if r.Method != http.MethodGet || len(q) != 1 || len(q["bridge"]) != 1 || !validBridge(host, s.secret, q.Get("bridge")) {
 		http.NotFound(w, r)
 		return
 	}
+
 	s.mu.Lock()
 	s.prune(time.Now())
 	if len(s.bootstraps) >= maxPendingSessions {
@@ -102,7 +118,7 @@ func (s *server) bridge(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		http.Error(w, "Internal Server Error", 500)
+		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 	serveBridge(w, token)
@@ -123,14 +139,19 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(5 * time.Second))
-	defer http.NewResponseController(w).SetReadDeadline(time.Time{})
+
+	// Bound the time spent reading the bootstrap request.
+	controller := http.NewResponseController(w)
+	_ = controller.SetReadDeadline(time.Now().Add(5 * time.Second))
+	defer controller.SetReadDeadline(time.Time{})
+
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64))
 	frames, parseErr := parseFrames(body, true)
 	if err != nil || parseErr != nil || len(frames) != 1 || frames[0].typ != frameHello {
 		http.NotFound(w, r)
 		return
 	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.prune(time.Now())
@@ -139,6 +160,8 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+
+	// Reuse the token when the client retries session creation.
 	if b.token == "" {
 		if len(s.sessions) >= maxPendingSessions {
 			unavailable(w)
@@ -146,16 +169,21 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 		}
 		t, err := s.signer.issue(tokenSession)
 		if err != nil {
-			http.Error(w, "Internal Server Error", 500)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
 		}
 		b.token = t
-		s.sessions[t] = &relaySession{session: newSession(s.address), expires: time.Now().Add(bootstrapTTL)}
+		s.sessions[t] = &relaySession{
+			session: newSession(s.address),
+			expires: time.Now().Add(bootstrapTTL),
+		}
 	}
+
 	if s.sessions[b.token] == nil {
 		http.NotFound(w, r)
 		return
 	}
+
 	w.Header().Set("X-Session-Token", b.token)
 	w.Header().Set("X-Down-Cursor", "0")
 	w.Header().Set("X-Carrier-Mode", "websocket")
@@ -197,6 +225,12 @@ func (s *server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 	entry.claimed = true
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.sessions, token); s.mu.Unlock() }()
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.sessions, token)
+		s.mu.Unlock()
+	}()
+
 	serveWebSocket(w, r, entry.session, protocol)
 }

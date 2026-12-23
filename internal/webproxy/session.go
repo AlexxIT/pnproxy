@@ -18,6 +18,7 @@ const (
 
 var errSession = errors.New("webproxy: invalid session operation")
 
+// sessionStream tracks a logical stream, including its pending TCP dial.
 type sessionStream struct {
 	stream *stream
 	writes chan []byte
@@ -39,10 +40,14 @@ func newSession(address string) *session {
 	ctx, cancel := context.WithCancel(context.Background())
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	return &session{
-		ctx: ctx, cancel: cancel,
-		dial:    func(ctx context.Context) (net.Conn, error) { return dialer.DialContext(ctx, "tcp", address) },
-		streams: make(map[uint32]*sessionStream), used: make(map[uint32]struct{}),
-		output: make(chan frame, maxQueuedFrames),
+		ctx:    ctx,
+		cancel: cancel,
+		dial: func(ctx context.Context) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", address)
+		},
+		streams: make(map[uint32]*sessionStream),
+		used:    make(map[uint32]struct{}),
+		output:  make(chan frame, maxQueuedFrames),
 	}
 }
 
@@ -93,11 +98,13 @@ func (s *session) handleBatch(b []byte) error {
 	if err != nil {
 		return err
 	}
+
 	for _, f := range frames {
 		if err = s.handle(f); err != nil {
 			return err
 		}
 	}
+
 	return nil
 }
 
@@ -107,6 +114,7 @@ func (s *session) handle(f frame) error {
 	if s.ctx.Err() != nil {
 		return net.ErrClosed
 	}
+
 	st := s.streams[f.streamID]
 	switch f.typ {
 	case frameOpen:
@@ -122,7 +130,12 @@ func (s *session) handle(f frame) error {
 				return errSession
 			}
 		}
-		st = &sessionStream{writes: make(chan []byte, maxQueuedFrames), done: make(chan struct{}), credit: initialWindow}
+
+		st = &sessionStream{
+			writes: make(chan []byte, maxQueuedFrames),
+			done:   make(chan struct{}),
+			credit: initialWindow,
+		}
 		s.streams[f.streamID] = st
 		go s.run(f.streamID, st)
 	case frameData, frameWindow, frameClose:
@@ -138,6 +151,7 @@ func (s *session) handle(f frame) error {
 				return errWindow
 			}
 			select {
+			// Copy DATA before retaining it beyond the carrier batch.
 			case st.writes <- append([]byte(nil), f.payload...):
 				st.credit -= uint32(len(f.payload))
 			default:
@@ -154,11 +168,13 @@ func (s *session) handle(f frame) error {
 	default:
 		return errSession
 	}
+
 	return nil
 }
 
 func (s *session) run(id uint32, st *sessionStream) {
 	defer s.finish(id, st)
+
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	go func() {
@@ -168,6 +184,7 @@ func (s *session) run(id uint32, st *sessionStream) {
 		case <-ctx.Done():
 		}
 	}()
+
 	conn, err := s.dial(ctx)
 	if err != nil {
 		return
@@ -178,9 +195,12 @@ func (s *session) run(id uint32, st *sessionStream) {
 		_ = conn.Close()
 		return
 	}
+
 	st.stream = newStream(id, conn)
 	stream := st.stream
 	s.mu.Unlock()
+
+	// Serialize writes to the backend independently of the reader.
 	go func() {
 		defer s.finish(id, st)
 		for {
@@ -201,6 +221,7 @@ func (s *session) run(id uint32, st *sessionStream) {
 			}
 		}
 	}()
+
 	for {
 		f, err := stream.read()
 		if len(f.payload) != 0 && !s.emit(f) {

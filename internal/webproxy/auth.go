@@ -14,11 +14,13 @@ const (
 	tokenSession   byte = 2
 )
 
+// parseSecret accepts the standard secret and the dd random-padding variant.
 func parseSecret(secret string) ([]byte, error) {
 	b, err := hex.DecodeString(secret)
 	if err != nil || (len(b) != 16 && (len(b) != 17 || b[0] != 0xdd)) {
 		return nil, errors.New("webproxy: invalid secret")
 	}
+
 	return b, nil
 }
 
@@ -43,6 +45,7 @@ func newTokenSigner() (*tokenSigner, error) {
 	if _, err := rand.Read(s.key[:]); err != nil {
 		return nil, err
 	}
+
 	return s, nil
 }
 
@@ -54,6 +57,7 @@ func (s *tokenSigner) sign(kind byte, nonce []byte) []byte {
 	return mac.Sum(nil)[:16]
 }
 
+// issue encodes a random nonce followed by its truncated MAC.
 func (s *tokenSigner) issue(kind byte) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:16]); err != nil {
@@ -71,5 +75,6 @@ func (s *tokenSigner) valid(kind byte, token string) bool {
 	if err != nil || len(b) != 32 {
 		return false
 	}
+
 	return hmac.Equal(b[16:], s.sign(kind, b[:16]))
 }

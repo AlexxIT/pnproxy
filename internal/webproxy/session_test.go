@@ -16,6 +16,7 @@ func TestSessionStream(t *testing.T) {
 	if err := s.handle(frame{typ: frameOpen, streamID: 1}); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := s.handle(frame{typ: frameData, streamID: 1, payload: []byte("abc")}); err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +33,7 @@ func TestSessionStream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing window")
 	}
+
 	if _, err := b.Write([]byte("xyz")); err != nil {
 		t.Fatal(err)
 	}
@@ -43,9 +45,11 @@ func TestSessionStream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing data")
 	}
+
 	if err := s.handle(frame{typ: frameClose, streamID: 1}); err != nil {
 		t.Fatal(err)
 	}
+
 	if err := s.handle(frame{typ: frameOpen, streamID: 1}); err == nil {
 		t.Fatal("reused stream ID")
 	}

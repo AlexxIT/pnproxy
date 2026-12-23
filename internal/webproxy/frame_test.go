@@ -11,6 +11,7 @@ func TestFrameCodec(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	want := []byte{2, 1, 2, 3, 0, 0, 0, 2, 0xaa, 0xbb}
 	if !bytes.Equal(b, want) {
 		t.Fatalf("got %x, want %x", b, want)
@@ -19,11 +20,13 @@ func TestFrameCodec(t *testing.T) {
 	if err != nil || len(frames) != 2 {
 		t.Fatalf("frames=%v err=%v", frames, err)
 	}
+
 	for _, got := range frames {
 		if got.typ != f.typ || got.streamID != f.streamID || !bytes.Equal(got.payload, f.payload) {
 			t.Fatalf("unexpected frame: %+v", got)
 		}
 	}
+
 	for i := 0; i < len(want); i++ {
 		if _, err := parseFrames(want[:i], true); err == nil {
 			t.Fatalf("accepted truncated frame: %d", i)
@@ -49,9 +52,11 @@ func TestFrameValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	if _, err = parseFrames(bytes.Repeat(b, maxBatchFrames+1), true); err == nil {
 		t.Fatal("accepted oversized batch")
 	}
+
 	if _, err = parseFrames(b, false); err == nil {
 		t.Fatal("accepted server OPEN")
 	}
