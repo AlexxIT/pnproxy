@@ -1,65 +1,61 @@
 package webproxy
 
 import (
-	"errors"
 	"net/http"
 	"time"
 
-	"golang.org/x/net/websocket"
+	"github.com/gorilla/websocket"
 )
 
-const carrierWriteTimeout = 30 * time.Second
-
-var errCarrier = errors.New("webproxy: invalid websocket message")
-
-var binaryCodec = websocket.Codec{
-	Marshal: func(v any) ([]byte, byte, error) {
-		return v.([]byte), websocket.BinaryFrame, nil
-	},
-	Unmarshal: func(data []byte, payloadType byte, v any) error {
-		if payloadType != websocket.BinaryFrame || len(data) > maxCarrierBatch {
-			return errCarrier
-		}
-		*v.(*[]byte) = data
-		return nil
-	},
-}
+const (
+	carrierWriteTimeout = 30 * time.Second
+	carrierPingInterval = 30 * time.Second
+	carrierReadTimeout  = 60 * time.Second
+)
 
 // serveWebSocket serves an already authenticated, exclusively claimed session.
-// The caller must validate the session token and requested subprotocol first.
 func serveWebSocket(w http.ResponseWriter, r *http.Request, s *session, protocol string) {
 	defer s.close()
 
-	server := websocket.Server{
-		Handshake: func(config *websocket.Config, _ *http.Request) error {
-			for _, offered := range config.Protocol {
-				if offered == protocol {
-					config.Protocol = []string{protocol}
-					return nil
-				}
-			}
-			return errCarrier
-		},
-		Handler: func(conn *websocket.Conn) {
-			conn.MaxPayloadBytes = maxCarrierBatch
-			runWebSocket(conn, s)
-		},
+	upgrader := websocket.Upgrader{
+		Subprotocols: []string{protocol},
+		// The session bearer authenticates the upgrade, including native WebViews.
+		CheckOrigin:      func(*http.Request) bool { return true },
+		HandshakeTimeout: carrierWriteTimeout,
 	}
-	server.ServeHTTP(w, r)
+	conn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	runWebSocket(conn, s)
 }
 
 func runWebSocket(conn *websocket.Conn, s *session) {
+	conn.SetReadLimit(maxCarrierBatch)
+	refresh := func() error { return conn.SetReadDeadline(time.Now().Add(carrierReadTimeout)) }
+	if err := refresh(); err != nil {
+		return
+	}
+	conn.SetPongHandler(func(string) error { return refresh() })
+
 	// A single writer serializes outgoing carrier messages.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer conn.Close()
 		defer s.close()
+		ticker := time.NewTicker(carrierPingInterval)
+		defer ticker.Stop()
 
 		for {
 			select {
 			case <-s.ctx.Done():
 				return
+			case <-ticker.C:
+				if err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(carrierWriteTimeout)); err != nil {
+					return
+				}
 			case f := <-s.output:
 				b, err := appendFrame(nil, f, false)
 				if err != nil {
@@ -81,7 +77,7 @@ func runWebSocket(conn *websocket.Conn, s *session) {
 				if err = conn.SetWriteDeadline(time.Now().Add(carrierWriteTimeout)); err != nil {
 					return
 				}
-				if err = binaryCodec.Send(conn, b); err != nil {
+				if err = conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
 					return
 				}
 			}
@@ -96,8 +92,11 @@ func runWebSocket(conn *websocket.Conn, s *session) {
 
 	// The HTTP handler owns the carrier reader until the session ends.
 	for {
-		var b []byte
-		if err := binaryCodec.Receive(conn, &b); err != nil {
+		typ, b, err := conn.ReadMessage()
+		if err != nil || typ != websocket.BinaryMessage {
+			return
+		}
+		if err := refresh(); err != nil {
 			return
 		}
 		if err := s.handleBatch(b); err != nil {

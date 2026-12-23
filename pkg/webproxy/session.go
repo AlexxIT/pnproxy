@@ -33,6 +33,7 @@ type session struct {
 	streams map[uint32]*sessionStream
 	used    []uint64
 	output  chan frame
+	slots   chan struct{}
 }
 
 func newSession(address string) *session {
@@ -123,7 +124,7 @@ func (s *session) handle(f frame) error {
 			return errSession
 		}
 		s.used[f.streamID/64] |= uint64(1) << (f.streamID % 64)
-		if len(s.streams) >= maxSessionStreams {
+		if len(s.streams) >= maxSessionStreams || !s.acquireSlot() {
 			select {
 			case s.output <- frame{typ: frameClose, streamID: f.streamID}:
 				return nil
@@ -175,6 +176,9 @@ func (s *session) handle(f frame) error {
 
 func (s *session) run(id uint32, st *sessionStream) {
 	defer s.finish(id, st)
+	if s.slots != nil {
+		defer func() { <-s.slots }()
+	}
 
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
@@ -247,5 +251,18 @@ func (s *session) queueWrite(st *sessionStream, payload []byte) error {
 		return nil
 	case <-timer.C:
 		return errSession
+	}
+}
+
+// acquireSlot reserves backend capacity before starting a dial.
+func (s *session) acquireSlot() bool {
+	if s.slots == nil {
+		return true
+	}
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+		return false
 	}
 }

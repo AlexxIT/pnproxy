@@ -12,6 +12,8 @@ import (
 const (
 	bootstrapTTL       = 2 * time.Minute
 	maxPendingSessions = 128
+	maxActiveSessions  = 128
+	maxBackendStreams  = 512
 )
 
 // bootstrap retains the session token so creation can be retried.
@@ -33,6 +35,7 @@ type server struct {
 	mu         sync.Mutex
 	bootstraps map[string]*bootstrap
 	sessions   map[string]*relaySession
+	streams    chan struct{}
 }
 
 // NewHandler creates a WEB proxy handler for a fixed MTProxy backend.
@@ -52,6 +55,7 @@ func NewHandler(address, secret string) (http.Handler, error) {
 		signer:     signer,
 		bootstraps: make(map[string]*bootstrap),
 		sessions:   make(map[string]*relaySession),
+		streams:    make(chan struct{}, maxBackendStreams),
 	}, nil
 }
 
@@ -163,7 +167,13 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 
 	// Reuse the token when the client retries session creation.
 	if b.token == "" {
-		if len(s.sessions) >= maxPendingSessions {
+		pending := 0
+		for _, entry := range s.sessions {
+			if !entry.claimed {
+				pending++
+			}
+		}
+		if pending >= maxPendingSessions {
 			unavailable(w)
 			return
 		}
@@ -173,8 +183,10 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		b.token = t
+		relay := newSession(s.address)
+		relay.slots = s.streams
 		s.sessions[t] = &relaySession{
-			session: newSession(s.address),
+			session: relay,
 			expires: time.Now().Add(bootstrapTTL),
 		}
 	}
@@ -221,6 +233,17 @@ func (s *server) websocket(w http.ResponseWriter, r *http.Request) {
 	if entry == nil || entry.claimed {
 		s.mu.Unlock()
 		http.NotFound(w, r)
+		return
+	}
+	active := 0
+	for _, other := range s.sessions {
+		if other.claimed {
+			active++
+		}
+	}
+	if active >= maxActiveSessions {
+		s.mu.Unlock()
+		unavailable(w)
 		return
 	}
 	entry.claimed = true

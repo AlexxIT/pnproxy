@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/net/websocket"
+	"github.com/gorilla/websocket"
 )
 
 func TestServerWebSocket(t *testing.T) {
@@ -105,19 +105,14 @@ func TestServerWebSocket(t *testing.T) {
 	}
 
 	protocol := "tproxy-v1." + token
-	cfg, err := websocket.NewConfig("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws", srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Protocol = []string{protocol}
-	cfg.Dialer = &net.Dialer{Timeout: 5 * time.Second}
-	conn, err := websocket.DialConfig(cfg)
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, Subprotocols: []string{protocol}}
+	conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	defer conn.Close()
-	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -131,14 +126,17 @@ func TestServerWebSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := binaryCodec.Send(conn, batch); err != nil {
+	if err := conn.WriteMessage(websocket.BinaryMessage, batch); err != nil {
 		t.Fatal(err)
 	}
 	var echoed []byte
 	for len(echoed) < len(payload) {
-		var msg []byte
-		if err := binaryCodec.Receive(conn, &msg); err != nil {
+		typ, msg, err := conn.ReadMessage()
+		if err != nil {
 			t.Fatal(err)
+		}
+		if typ != websocket.BinaryMessage {
+			t.Fatal("unexpected message type")
 		}
 		frames, err := parseFrames(msg, false)
 		if err != nil {
