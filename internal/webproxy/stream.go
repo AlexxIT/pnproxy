@@ -1,0 +1,108 @@
+package webproxy
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"time"
+)
+
+const (
+	initialWindow = 4 << 20
+	streamChunk   = 64 << 10
+)
+
+var errWindow = errors.New("webproxy: invalid stream window")
+
+type stream struct {
+	id         uint32
+	conn       net.Conn
+	mu         sync.Mutex
+	ready      *sync.Cond
+	sendCredit uint32
+	recvCredit uint32
+	closed     bool
+}
+
+func newStream(id uint32, conn net.Conn) *stream {
+	s := &stream{id: id, conn: conn, sendCredit: initialWindow, recvCredit: initialWindow}
+	s.ready = sync.NewCond(&s.mu)
+	return s
+}
+
+func (s *stream) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.ready.Broadcast()
+	s.mu.Unlock()
+	_ = s.conn.Close()
+}
+
+// grant adds credit for backend reads.
+func (s *stream) grant(delta uint32) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if delta == 0 || delta > initialWindow-s.sendCredit {
+		return errWindow
+	}
+	s.sendCredit += delta
+	s.ready.Signal()
+	return nil
+}
+
+// write delivers client DATA and returns credit only after delivery.
+// Calls must be serialized by the stream's writer.
+func (s *stream) write(p []byte) (frame, error) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return frame{}, net.ErrClosed
+	}
+	if len(p) == 0 || len(p) > int(s.recvCredit) {
+		s.mu.Unlock()
+		return frame{}, errWindow
+	}
+	s.recvCredit -= uint32(len(p))
+	s.mu.Unlock()
+	_ = s.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	n, err := s.conn.Write(p)
+	_ = s.conn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		s.close()
+		return frame{}, err
+	}
+	if n != len(p) {
+		s.close()
+		return frame{}, io.ErrShortWrite
+	}
+	s.mu.Lock()
+	s.recvCredit += uint32(n)
+	s.mu.Unlock()
+	return frame{typ: frameWindow, streamID: s.id, payload: binary.BigEndian.AppendUint32(nil, uint32(n))}, nil
+}
+
+// read waits for client credit before reading from the backend.
+// Only one reader may call read at a time.
+func (s *stream) read() (frame, error) {
+	s.mu.Lock()
+	for s.sendCredit == 0 && !s.closed {
+		s.ready.Wait()
+	}
+	if s.closed {
+		s.mu.Unlock()
+		return frame{}, net.ErrClosed
+	}
+	size := min(s.sendCredit, uint32(streamChunk))
+	s.mu.Unlock()
+	p := make([]byte, size)
+	n, err := s.conn.Read(p)
+	s.mu.Lock()
+	s.sendCredit -= uint32(n)
+	s.mu.Unlock()
+	if n != 0 {
+		return frame{typ: frameData, streamID: s.id, payload: p[:n]}, err
+	}
+	return frame{}, err
+}
