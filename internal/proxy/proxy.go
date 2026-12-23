@@ -4,6 +4,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
 	ihttp "github.com/AlexxIT/pnproxy/internal/http"
@@ -30,6 +31,10 @@ func serve(address string) {
 	srv := &http.Server{
 		Addr:    address,
 		Handler: http.HandlerFunc(Handle),
+
+		// Limit the time spent waiting for request headers and idle clients.
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error().Err(err).Caller().Send()

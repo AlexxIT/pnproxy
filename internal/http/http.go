@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
 	"github.com/AlexxIT/pnproxy/internal/hosts"
@@ -108,6 +109,10 @@ func serve(address string) {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			Handle(w, r, false)
 		}),
+
+		// Limit the time spent waiting for request headers and idle clients.
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error().Err(err).Caller().Send()
