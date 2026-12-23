@@ -13,6 +13,23 @@ jobs:
     name: Build binaries
     runs-on: ubuntu-latest
     env: { CGO_ENABLED: 0 }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: pnproxy_win64, os: windows, arch: 'amd64' }
+          - { name: pnproxy_win32, os: windows, arch: '386' }
+          - { name: pnproxy_win_arm64, os: windows, arch: 'arm64' }
+          - { name: pnproxy_linux_amd64, os: linux, arch: 'amd64' }
+          - { name: pnproxy_linux_i386, os: linux, arch: '386' }
+          - { name: pnproxy_linux_arm64, os: linux, arch: 'arm64' }
+          - { name: pnproxy_linux_arm, os: linux, arch: 'arm', arm: '7' }
+          - { name: pnproxy_linux_armv6, os: linux, arch: 'arm', arm: '6' }
+          - { name: pnproxy_linux_mipsel, os: linux, arch: 'mipsle' }
+          - { name: pnproxy_mac_amd64, os: darwin, arch: 'amd64' }
+          - { name: pnproxy_mac_arm64, os: darwin, arch: 'arm64' }
+          - { name: pnproxy_freebsd_amd64, os: freebsd, arch: 'amd64' }
+          - { name: pnproxy_freebsd_arm64, os: freebsd, arch: 'arm64' }
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,96 +38,18 @@ jobs:
         uses: actions/setup-go@v5
         with: { go-version: '1.27' }
 
-      - name: Build pnproxy_win64
-        env: { GOOS: windows, GOARCH: amd64 }
+      - name: Build
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          GOARM: ${{ matrix.arm }}
         run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_win64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_win64, path: pnproxy.exe }
 
-      - name: Build pnproxy_win32
-        env: { GOOS: windows, GOARCH: 386 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_win32
+      - name: Upload
         uses: actions/upload-artifact@v4
-        with: { name: pnproxy_win32, path: pnproxy.exe }
-
-      - name: Build pnproxy_win_arm64
-        env: { GOOS: windows, GOARCH: arm64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_win_arm64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_win_arm64, path: pnproxy.exe }
-
-      - name: Build pnproxy_linux_amd64
-        env: { GOOS: linux, GOARCH: amd64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_linux_amd64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_linux_amd64, path: pnproxy }
-
-      - name: Build pnproxy_linux_i386
-        env: { GOOS: linux, GOARCH: 386 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_linux_i386
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_linux_i386, path: pnproxy }
-
-      - name: Build pnproxy_linux_arm64
-        env: { GOOS: linux, GOARCH: arm64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_linux_arm64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_linux_arm64, path: pnproxy }
-
-      - name: Build pnproxy_linux_arm
-        env: { GOOS: linux, GOARCH: arm, GOARM: 7 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_linux_arm
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_linux_arm, path: pnproxy }
-
-      - name: Build pnproxy_linux_armv6
-        env: { GOOS: linux, GOARCH: arm, GOARM: 6 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_linux_armv6
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_linux_armv6, path: pnproxy }
-
-      - name: Build pnproxy_linux_mipsel
-        env: { GOOS: linux, GOARCH: mipsle }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_linux_mipsel
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_linux_mipsel, path: pnproxy }
-
-      - name: Build pnproxy_mac_amd64
-        env: { GOOS: darwin, GOARCH: amd64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_mac_amd64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_mac_amd64, path: pnproxy }
-
-      - name: Build pnproxy_mac_arm64
-        env: { GOOS: darwin, GOARCH: arm64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_mac_arm64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_mac_arm64, path: pnproxy }
-
-      - name: Build pnproxy_freebsd_amd64
-        env: { GOOS: freebsd, GOARCH: amd64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_freebsd_amd64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_freebsd_amd64, path: pnproxy }
-
-      - name: Build pnproxy_freebsd_arm64
-        env: { GOOS: freebsd, GOARCH: arm64 }
-        run: go build -ldflags "-s -w" -trimpath
-      - name: Upload pnproxy_freebsd_arm64
-        uses: actions/upload-artifact@v4
-        with: { name: pnproxy_freebsd_arm64, path: pnproxy }
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.os == 'windows' && 'pnproxy.exe' || 'pnproxy' }}
 
   docker-master:
     name: Build docker master
