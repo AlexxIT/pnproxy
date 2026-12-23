@@ -155,8 +155,9 @@ func parseDefaultAction(raw string) dialFunc {
 func dialDNS(params url.Values) dialFunc {
 	dialer := net.Dialer{Timeout: 5 * time.Second}
 	address := server(params) + ":53"
-	return func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dialer.DialContext(ctx, "udp", address)
+	return func(ctx context.Context, network, _ string) (net.Conn, error) {
+		// Allow the resolver to retry truncated UDP responses over TCP.
+		return dialer.DialContext(ctx, network, address)
 	}
 }
 
