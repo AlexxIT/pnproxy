@@ -24,7 +24,7 @@ func apiRequest(w http.ResponseWriter, r *http.Request) {
 
 	for i, url := range urls {
 		go func(i int, url string) {
-			results[i] = request(url)
+			results[i] = request(r.Context(), url)
 			wg.Done()
 		}(i, url)
 	}
@@ -37,7 +37,10 @@ func apiRequest(w http.ResponseWriter, r *http.Request) {
 	_ = e.Encode(results)
 }
 
-func request(url string) any {
+func request(ctx context.Context, url string) any {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
 	if strings.Index(url, "://") < 0 {
 		url = "https://" + url
 	}
@@ -53,13 +56,13 @@ func request(url string) any {
 		URL: url,
 	}
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		result.Error = err.Error()
 		return result
 	}
 
-	result.Addrs, _ = net.LookupHost(req.URL.Host)
+	result.Addrs, _ = net.DefaultResolver.LookupHost(ctx, req.URL.Hostname())
 
 	var res *http.Response
 
