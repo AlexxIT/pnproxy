@@ -1,4 +1,4 @@
-package tls
+package sni
 
 import (
 	"encoding/binary"

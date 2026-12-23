@@ -3,15 +3,15 @@ package tls
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/url"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
-	"github.com/AlexxIT/pnproxy/internal/hosts"
+	"github.com/AlexxIT/pnproxy/internal/sni"
 	"github.com/AlexxIT/pnproxy/pkg"
 	"github.com/AlexxIT/pnproxy/pkg/byedpi"
 	"github.com/rs/zerolog/log"
@@ -21,7 +21,8 @@ import (
 func Init() {
 	var cfg struct {
 		TLS struct {
-			Listen string `yaml:"listen"`
+			ACME   acmeConfig `yaml:"acme"`
+			Listen string     `yaml:"listen"`
 			Rules  []struct {
 				Name   string `yaml:"name"`
 				Action any    `yaml:"action"`
@@ -36,6 +37,8 @@ func Init() {
 
 	app.LoadConfig(&cfg)
 
+	serverTLSConfig = cfg.TLS.ACME.TLSConfig()
+
 	for _, rule := range cfg.TLS.Rules {
 		handler := parseAction(rule.Action)
 		if handler == nil {
@@ -44,81 +47,21 @@ func Init() {
 		}
 
 		for _, name := range strings.Fields(rule.Name) {
-			handlers[name] = handler
+			sni.Register(name, handler)
 		}
 	}
 
-	defaultHandler = parseAction(cfg.TLS.Default.Action)
+	sni.SetDefault(parseAction(cfg.TLS.Default.Action))
 
 	if cfg.TLS.Listen != "" {
 		go serve(cfg.TLS.Listen)
 	}
 }
 
-const defaultMaxConcurrent = 1024
-
-var activeConnections atomic.Int32
+type handlerFunc = sni.HandlerFunc
 
 func Handle(src net.Conn) {
-	//noinspection GoUnhandledErrorResult
-	defer src.Close()
-	defer activeConnections.Add(-1)
-
-	if activeConnections.Add(1) > defaultMaxConcurrent {
-		return
-	}
-
-	remote := src.RemoteAddr().String()
-
-	_ = src.SetReadDeadline(time.Now().Add(5 * time.Second))
-
-	hello, err := readClientHello(src)
-	if err != nil {
-		log.Warn().Err(err).Caller().Send()
-		return
-	}
-
-	_ = src.SetReadDeadline(time.Time{})
-
-	domain := parseSNI(hello)
-	if domain == "" {
-		log.Warn().Msgf("[tls] skip empty domain remote_addr=%s", remote)
-		return
-	}
-
-	handler, rule := findHandler(domain)
-	if handler == nil {
-		log.Warn().Msgf("[tls] skip remote_addr=%s domain=%s", remote, domain)
-		return
-	}
-
-	log.Debug().Msgf("[tls] open remote_addr=%s domain=%s rule=%s", remote, domain, rule)
-
-	err = handler(src, domain, hello)
-
-	if err != nil {
-		log.Warn().Err(err).Msgf("[tls] close remote_addr=%s", remote)
-	} else {
-		log.Trace().Msgf("[tls] close remote_addr=%s", remote)
-	}
-}
-
-type handlerFunc func(src net.Conn, host string, hello []byte) error
-
-var handlers = map[string]handlerFunc{}
-var defaultHandler handlerFunc
-
-func findHandler(host string) (handlerFunc, string) {
-	if handler := handlers[host]; handler != nil {
-		return handler, host
-	}
-
-	rule := hosts.Resolve(host)
-	if handler := handlers[rule]; handler != nil {
-		return handler, rule
-	}
-
-	return defaultHandler, "default"
+	sni.Handle(src)
 }
 
 func serve(address string) {
@@ -152,6 +95,12 @@ func parseAction(raw any) handlerFunc {
 				return handleByePass(params)
 			case "proxy_pass":
 				return handleProxy(params)
+			case "tcp_pass":
+				return handleTCP(params)
+			case "http_pass":
+				return handleHTTPPass(params)
+			case "https_proxy":
+				return handleHTTPSProxy(params)
 			}
 		}
 	case []any:
@@ -179,7 +128,7 @@ func handleMulti(actions []any) handlerFunc {
 	return func(conn net.Conn, host string, hello []byte) (err error) {
 		for _, handler := range handlers {
 			err = handler(conn, host, hello)
-			if err == nil {
+			if err == nil || errors.Is(err, errTLSConsumed) {
 				return
 			}
 			log.Debug().Err(err).Msg("[tls] can't handle")
