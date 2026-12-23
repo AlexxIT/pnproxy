@@ -3,6 +3,7 @@ package http
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -57,10 +58,14 @@ func Init() {
 }
 
 func Handle(w http.ResponseWriter, r *http.Request, isProxy bool) {
+	// Strip the port without splitting IPv6 addresses.
 	domain := r.Host
-	if i := strings.IndexByte(r.Host, ':'); i > 0 {
-		domain = domain[:i]
+	if host, _, err := net.SplitHostPort(domain); err == nil {
+		domain = host
 	}
+
+	// Normalize the host for rule lookup without changing the request.
+	domain = strings.ToLower(strings.TrimSuffix(strings.Trim(domain, "[]"), "."))
 
 	handler, rule := findHandler(domain, isProxy)
 	if handler == nil {
