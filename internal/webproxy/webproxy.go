@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
+	"github.com/AlexxIT/pnproxy/pkg/webproxy"
 	"github.com/rs/zerolog/log"
 )
 
@@ -30,7 +31,7 @@ func Init() {
 		return
 	}
 
-	handler, err := NewHandler(cfg.WebProxy.Backend, cfg.WebProxy.Secret)
+	handler, err := webproxy.NewHandler(cfg.WebProxy.Backend, cfg.WebProxy.Secret)
 	if err != nil {
 		log.Error().Err(err).Msg("[webproxy] invalid config")
 		return
