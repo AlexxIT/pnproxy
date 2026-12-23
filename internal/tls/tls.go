@@ -97,6 +97,8 @@ func parseAction(raw any) handlerFunc {
 				return handleProxy(params)
 			case "tcp_pass":
 				return handleTCP(params)
+			case "mtproxy_pass":
+				return handleMTProxy(params)
 			case "http_pass":
 				return handleHTTPPass(params)
 			case "https_proxy":

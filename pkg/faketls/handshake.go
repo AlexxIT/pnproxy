@@ -13,7 +13,8 @@ import (
 	"time"
 )
 
-var errHandshake = errors.New("faketls: invalid handshake")
+// ErrHandshake indicates that ClientHello was rejected before writing a response.
+var ErrHandshake = errors.New("faketls: invalid handshake")
 
 // Server authenticates Fake TLS clients and tracks replayed handshakes.
 type Server struct {
@@ -38,34 +39,34 @@ func (s *Server) digest(parts ...[]byte) []byte {
 func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 	// Check the record and handshake headers before accessing their fields.
 	if len(hello) < 80 || hello[0] != 22 || hello[1] != 3 || hello[2] != 1 {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 	if int(binary.BigEndian.Uint16(hello[3:5])) != len(hello)-5 || hello[5] != 1 {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 	length := int(hello[6])<<16 | int(hello[7])<<8 | int(hello[8])
 	if length != len(hello)-9 || hello[43] != 32 {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 
 	// Authenticate ClientHello with its random field set to zero.
 	var zero [32]byte
 	digest := s.digest(hello[:11], zero[:], hello[43:])
 	if !hmac.Equal(digest[:28], hello[11:39]) {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 
 	// The last four bytes of the random field encode the timestamp.
 	timestamp := binary.LittleEndian.Uint32(digest[28:]) ^ binary.LittleEndian.Uint32(hello[39:43])
 	unix := int64(timestamp)
 	if unix <= now.Unix()-600 || unix > now.Unix()+3 {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 
 	// Select a TLS 1.3 cipher suite offered by the client.
 	n := int(binary.BigEndian.Uint16(hello[76:78]))
 	if n < 2 || n%2 != 0 || n > len(hello)-78 {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 	var suite byte
 	for i := 78; i < 78+n; i += 2 {
@@ -75,7 +76,7 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 		}
 	}
 	if suite == 0 {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 
 	// Reject previously accepted handshakes within the timestamp window.
@@ -89,7 +90,7 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 		}
 	}
 	if _, ok := s.seen[random]; ok {
-		return 0, errHandshake
+		return 0, ErrHandshake
 	}
 	s.seen[random] = time.Unix(unix+600, 0)
 	return suite, nil
@@ -136,7 +137,7 @@ func (s *Server) Handshake(conn net.Conn, hello []byte) (*Conn, error) {
 		return nil, err
 	}
 	if ccs != [6]byte{20, 3, 3, 0, 1, 1} {
-		return nil, errHandshake
+		return nil, errors.New("faketls: invalid ChangeCipherSpec")
 	}
 
 	return NewConn(conn), nil
