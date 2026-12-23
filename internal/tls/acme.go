@@ -2,7 +2,6 @@ package tls
 
 import (
 	"crypto/tls"
-	"errors"
 
 	"golang.org/x/crypto/acme/autocert"
 )
@@ -13,21 +12,18 @@ type acmeConfig struct {
 	Domains []string `yaml:"domains"`
 }
 
-func newACMEConfig(cfg acmeConfig) (*tls.Config, error) {
-	if cfg.Cache == "" {
-		return nil, errors.New("acme: cache is required")
-	}
-	if len(cfg.Domains) == 0 {
-		return nil, errors.New("acme: domains are required")
+func (c acmeConfig) TLSConfig() *tls.Config {
+	if c.Email == "" || c.Cache == "" || len(c.Domains) == 0 {
+		return nil
 	}
 
 	// Restrict certificate issuance to explicitly configured domains.
 	manager := &autocert.Manager{
 		Prompt:     autocert.AcceptTOS,
-		Email:      cfg.Email,
-		Cache:      autocert.DirCache(cfg.Cache),
-		HostPolicy: autocert.HostWhitelist(cfg.Domains...),
+		Email:      c.Email,
+		Cache:      autocert.DirCache(c.Cache),
+		HostPolicy: autocert.HostWhitelist(c.Domains...),
 	}
 
-	return manager.TLSConfig(), nil
+	return manager.TLSConfig()
 }

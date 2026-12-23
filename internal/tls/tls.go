@@ -38,13 +38,7 @@ func Init() {
 
 	app.LoadConfig(&cfg)
 
-	if cfg.TLS.ACME.Cache != "" || cfg.TLS.ACME.Email != "" || len(cfg.TLS.ACME.Domains) != 0 {
-		var err error
-		serverTLSConfig, err = newACMEConfig(cfg.TLS.ACME)
-		if err != nil {
-			log.Error().Err(err).Msg("[tls] ACME configuration")
-		}
-	}
+	serverTLSConfig = cfg.TLS.ACME.TLSConfig()
 
 	for _, rule := range cfg.TLS.Rules {
 		handler := parseAction(rule.Action)
