@@ -231,11 +231,16 @@ func handleTransport(transport http.RoundTripper) http.HandlerFunc {
 	}
 }
 
-func handleRaw(params url.Values) http.HandlerFunc {
+// Share the connection pool between all raw_pass rules.
+var rawHandler = func() http.HandlerFunc {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 
 	return handleTransport(transport)
+}()
+
+func handleRaw(params url.Values) http.HandlerFunc {
+	return rawHandler
 }
 
 func handleProxy(params url.Values) http.HandlerFunc {
