@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/AlexxIT/pnproxy/internal/app"
 )
 
 type Checker struct {
@@ -69,7 +71,7 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 	var readBytes atomic.Int64
 	var conn *countingConn
 
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	dialer := app.NewDialer(5 * time.Second)
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
 			// Connections can be more than one if redirect will be to subdomain.

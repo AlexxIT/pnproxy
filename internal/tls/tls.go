@@ -81,6 +81,8 @@ func serve(address string) {
 		return
 	}
 
+	app.RegisterListener(ln.Addr())
+
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -180,7 +182,7 @@ func handleRawPass(params url.Values, useByeDPI bool) handlerFunc {
 	connectTimeout := pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)
 	responseTimeout := pkg.ParseTimeout(params.Get("response_timeout"), 0)
 
-	dialer := net.Dialer{Timeout: connectTimeout}
+	dialer := app.NewDialer(connectTimeout)
 
 	return func(src net.Conn, host string, hello []byte) error {
 		if forceHost != "" {
@@ -243,7 +245,7 @@ func handleProxyHTTP(params url.Values) handlerFunc {
 	responseTimeout := pkg.ParseTimeout(params.Get("response_timeout"), 0)
 	proxyConnectTimeout := pkg.ParseTimeout(params.Get("proxy_connect_timeout"), 5*time.Second)
 
-	dialer := net.Dialer{Timeout: proxyConnectTimeout}
+	dialer := app.NewDialer(proxyConnectTimeout)
 
 	return func(src net.Conn, host string, hello []byte) error {
 		dst, err := dialer.Dial("tcp", address)
@@ -310,10 +312,7 @@ func handleProxySOCKS5(params url.Values) handlerFunc {
 	responseTimeout := pkg.ParseTimeout(params.Get("response_timeout"), 0)
 	proxyConnectTimeout := pkg.ParseTimeout(params.Get("proxy_connect_timeout"), 5*time.Second)
 
-	var forward proxy.Dialer
-	if proxyConnectTimeout > 0 {
-		forward = &net.Dialer{Timeout: proxyConnectTimeout}
-	}
+	forward := app.NewDialer(proxyConnectTimeout)
 
 	dialer, err := proxy.SOCKS5("tcp", address, auth, forward)
 	if err != nil {

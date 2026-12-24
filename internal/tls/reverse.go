@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/http/httputil"
 	"net/url"
+
+	"github.com/AlexxIT/pnproxy/internal/app"
 )
 
 func handleHTTPPass(params url.Values) handlerFunc {
@@ -23,6 +25,7 @@ func handleHTTPPass(params url.Values) handlerFunc {
 	}
 
 	proxy := &httputil.ReverseProxy{
+		Transport: app.NewTransport(),
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			// Preserve the original Host for upstream virtual hosts.

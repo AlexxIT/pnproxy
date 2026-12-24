@@ -8,7 +8,11 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/AlexxIT/pnproxy/internal/app"
 )
+
+var dohClient = &http.Client{Transport: app.NewTransport()}
 
 type dohConn struct {
 	server   string
@@ -91,7 +95,7 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 	req.Header.Set("Accept", "application/dns-message")
 	req.Header.Set("Content-Type", "application/dns-message")
 
-	res, err := http.DefaultClient.Do(req)
+	res, err := dohClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

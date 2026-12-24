@@ -122,7 +122,7 @@ func serve(address string) {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if err := srv.ListenAndServe(); err != nil {
+	if err := app.ListenAndServe(srv); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}
 }
@@ -233,7 +233,7 @@ func handleTransport(transport http.RoundTripper) http.HandlerFunc {
 
 // Share the connection pool between all raw_pass rules.
 var rawHandler = func() http.HandlerFunc {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := app.NewTransport()
 	transport.Proxy = nil
 
 	return handleTransport(transport)
@@ -269,7 +269,7 @@ func handleProxy(params url.Values) http.HandlerFunc {
 		}
 	}
 
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := app.NewTransport()
 	transport.Proxy = http.ProxyURL(proxyURL)
 
 	return handleTransport(transport)

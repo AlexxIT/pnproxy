@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/AlexxIT/pnproxy/internal/app"
 	"github.com/AlexxIT/pnproxy/pkg"
 	"github.com/AlexxIT/pnproxy/pkg/faketls"
 )
@@ -25,7 +26,7 @@ func handleMTProxy(params url.Values) handlerFunc {
 	server := faketls.NewServer([16]byte(secret))
 	address := net.JoinHostPort(host, port)
 	connectTimeout := pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)
-	dialer := net.Dialer{Timeout: connectTimeout}
+	dialer := app.NewDialer(connectTimeout)
 
 	return func(src net.Conn, _ string, hello []byte) error {
 		_ = src.SetDeadline(time.Now().Add(5 * time.Second))

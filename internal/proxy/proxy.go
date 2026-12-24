@@ -37,7 +37,7 @@ func serve(address string) {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if err := srv.ListenAndServe(); err != nil {
+	if err := app.ListenAndServe(srv); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}
 }

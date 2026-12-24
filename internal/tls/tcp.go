@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/AlexxIT/pnproxy/internal/app"
 	"github.com/AlexxIT/pnproxy/pkg"
 	"golang.org/x/crypto/acme"
 )
@@ -26,7 +27,7 @@ func handleTCP(params url.Values) handlerFunc {
 	configureCertificateDeadline(config)
 
 	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
-	dialer := net.Dialer{Timeout: pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)}
+	dialer := app.NewDialer(pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second))
 
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)

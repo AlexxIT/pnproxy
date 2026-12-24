@@ -34,7 +34,7 @@ func serve(address string) {
 	log.Info().Msgf("[api] listen=%s", address)
 
 	srv := &http.Server{Addr: address}
-	if err := srv.ListenAndServe(); err != nil {
+	if err := app.ListenAndServe(srv); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}
 }
