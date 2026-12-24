@@ -111,7 +111,10 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// Allow redirects to same or subdomain
-			if strings.HasSuffix(req.URL.Host, via[0].URL.Host) {
+			host := strings.ToLower(req.URL.Hostname())
+			origin := strings.ToLower(via[0].URL.Hostname())
+
+			if host == origin || strings.HasSuffix(host, "."+origin) {
 				return nil
 			}
 			return http.ErrUseLastResponse
