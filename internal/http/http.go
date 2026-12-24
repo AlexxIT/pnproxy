@@ -264,6 +264,14 @@ func handleProxy(params url.Values) http.HandlerFunc {
 	} else {
 		proxyURL.Scheme = "http"
 	}
+
+	switch proxyURL.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		log.Warn().Msgf("[http] unknown proxy type: %s", proxyURL.Scheme)
+		return nil
+	}
+
 	if params.Has("port") {
 		proxyURL.Host = net.JoinHostPort(proxyURL.Host, params.Get("port"))
 	}
