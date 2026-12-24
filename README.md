@@ -1,577 +1,1038 @@
 # pnproxy
 
-**pnproxy** - Plug and Proxy is a simple home proxy for managing Internet traffic.
+**pnproxy** (Plug and Proxy) is a lightweight home proxy for managing Internet traffic by domain name.
 
-Features:
+- DNS-based routing for devices on a local network, without installing a proxy client on each device.
+- IPv4 DNS filtering and static answers, with DNS, DNS-over-TLS and DNS-over-HTTPS upstreams.
+- HTTP forwarding, HTTPS redirects and TLS/SNI routing without decrypting the original TLS connection.
+- HTTP and SOCKS5 upstream proxies, with independent policies for direct and explicit proxy clients.
+- Optional HTTPS availability checks and ordered TLS fallback actions.
+- TLS termination using ACME certificates, HTTP reverse proxying and plaintext TCP forwarding.
+- HTTP forward proxy, authenticated HTTPS forward proxy and Telegram MTProxy (Fake TLS).
+- Diagnostic HTTP API, logging and local proxy-loop detection.
 
-- work on all devices in the local network without additional settings
-- proxy settings for selected sites only
-- ad blocking support (like AdGuard)
-- Telegram MTProxy (Fake TLS) support
+## Contents
 
-Types:
+- [Installation](#installation)
+- [How it works](#how-it-works)
+- [Quick start](#quick-start)
+- [Configuration reference](#configuration-reference)
+- [Practical scenarios](#practical-scenarios)
+- [Deployment tips](#deployment-tips)
+- [Limitations and security](#limitations-and-security)
 
-- DNS proxy
-- Reverse proxy for HTTP and TLS (level 4 proxy)
-- HTTP forward proxy (including HTTPS CONNECT)
-- HTTPS forward proxy with Basic authentication
+## Installation
 
-# Install
+- Binary: [latest master build](https://nightly.link/AlexxIT/pnproxy/workflows/build/master)
+- Docker: [alexxit/pnproxy](https://hub.docker.com/r/alexxit/pnproxy)
+- Home Assistant add-on: [AlexxIT/hassio-addons](https://github.com/AlexxIT/hassio-addons)
 
-- Binary - [nightly.link](https://nightly.link/AlexxIT/pnproxy/workflows/build/master)
-- Docker - [alexxit/pnproxy](https://hub.docker.com/r/alexxit/pnproxy)
-- Home Assistant Add-on - [alexxit/hassio-addons](https://github.com/AlexxIT/hassio-addons)
+Build from source (Go 1.26 or newer, see [go.mod](go.mod); Docker/CI use Go 1.27):
 
-# Setup
-
-For example, you want to block ads and also forward all Twitter traffic through external proxy server.
-And want it to work on all home devices without additional configuration on each device.
-
-In the examples below, you installed pnproxy on your home server `192.168.1.2`. And you have an additional proxy server at `192.168.1.3:18080`.
-
-1. Install pnproxy on any server in your home network.
-   It is important that ports **53**, **80** and **443** be free on this server.
-2. Create `pnproxy.yaml`
-   ```yaml
-   hosts:
-     adblock: doubleclick.net googlesyndication.com
-     tunnel: twitter.com twimg.com t.co x.com
-   
-   dns:
-     listen: ":53"
-     rules:
-       - name: adblock                         # name from hosts block
-         action: static address 127.0.0.1      # block these sites
-       - name: tunnel                          # name from hosts block
-         action: static address 192.168.1.2    # redirect these sites to pnproxy
-     default:
-       action: doh provider google             # resolve DNS for all other sites
-   
-   http:
-     listen: ":80"
-     rules:
-       - name: tunnel                          # name from hosts block
-         action: redirect scheme https         # redirect these sites from HTTP to TLS module
-     default:
-       action: raw_pass
-   
-   tls:
-     listen: ":443"
-     rules:
-       - name: tunnel                          # name from hosts block
-         action: proxy_pass proxy http://192.168.1.3:18080  # forward these sites to external HTTP proxy
-     default:
-       action: raw_pass
-   
-   proxy:
-     listen: ":3128"                           # optionally run local HTTP proxy
-   
-   log:
-     level: trace                              # optionally increase log level (default - info)
-   ```
-3. Setup DNS server for your home router to `192.168.1.2`.
-
-DNS-based routing requires clients to use pnproxy for DNS and connect over TCP. Client-side DoH, cached addresses, QUIC (HTTP/3), and encrypted SNI (ECH) can prevent this routing from working as intended.
-
-Optionally, instead of step 3, you can verify that everything works by configuring an HTTP proxy to `192.168.1.2:3128` on your PC or mobile device.
-
-# Configuration
-
-By default, the app looks for the `pnproxy.yaml` file in the current working directory.
-
-```shell
-pnproxy -config /config/pnproxy.yaml
+```sh
+git clone https://github.com/AlexxIT/pnproxy.git
+cd pnproxy
+go build -o pnproxy .
+./pnproxy -config pnproxy.yaml
 ```
 
-By default, no module listens on a port. Rules and the upstream DNS resolver can still be configured without enabling listeners.
+Binaries are built for Linux, Windows, macOS and FreeBSD. Not every action is available on every platform (notably `bye_pass`). Docker uses `/config/pnproxy.yaml` and a persistent `/config` volume.
 
-# Module: Hosts
+## How it works
 
-Store lists of site domains for use in other modules.
-
-- Name comparison includes all subdomains, you don't need to specify them separately!
-- Names can be written with spaces or line breaks. Follow [YAML syntax](https://yaml-multiline.info/).
-
-```yaml
-hosts:
-  list1: site1.com site2.com site3.net
-  list2:
-    site1.com static.site1.cc
-    site2.com cdnsite2.com
-    site3.in site3.com site3.co.uk
+```mermaid
+flowchart LR
+  C[LAN or proxy client] -->|UDP DNS| D[DNS listener]
+  D --> H[Hosts classifier]
+  D --> R[Upstream resolver]
+  C -->|HTTP| W[HTTP router]
+  C -->|TLS ClientHello| T[SNI router]
+  C -->|HTTP or CONNECT| P[Forward proxy]
+  P -->|HTTP| W
+  P -->|CONNECT then TLS| T
+  W --> H
+  T --> H
+  W --> O[Origin or upstream proxy]
+  T --> O
+  T --> B[Local service or MTProxy]
+  A[Diagnostic API] --> W
+  A --> T
 ```
 
-## hosts: http_get
+There are two distinct ways to send traffic through pnproxy:
 
-Automatically classify websites by checking their HTTPS availability. Static host lists take precedence. Results are cached for one hour and can be reused for subdomains.
+- **DNS-based:** clients use pnproxy as their DNS server. Selected A records point to pnproxy's LAN address. Clients subsequently connect to its HTTP/TLS listeners; non-selected domains can resolve and connect normally. This is not a packet-level transparent proxy.
+- **Explicit proxy:** clients use an HTTP proxy address (or an HTTPS proxy endpoint). Ordinary HTTP requests enter the HTTP router; CONNECT tunnels must carry TLS and enter the SNI router. DNS interception is not required.
 
-```yaml
-hosts:
-  check: http_get timeout 3s read_size 32000 status_code 403 status_code 451 proxy http://192.168.1.3:18080
+HTTP and TLS routing checks the exact hostname, then the host category, then the default action.
+
+## Quick start
+
+Example: block selected advertising domains, route selected sites through an existing HTTP proxy for the whole LAN, and let other domains resolve normally.
+
+- pnproxy LAN address: `192.168.1.2`
+- Existing upstream proxy: `192.168.1.3:18080`
+- Router: configure DHCP to distribute pnproxy as the DNS server.
+
+```mermaid
+flowchart LR
+  C[Home devices] -->|DNS| D[pnproxy DNS]
+  D -.->|Ads: 0.0.0.0| C
+  D -.->|Selected A: 192.168.1.2| C
+  D -->|Other names| R[DNS provider]
+  C -->|Selected HTTP and TLS| P[pnproxy HTTP and TLS]
+  P --> U[Upstream HTTP proxy]
+  U --> I[Internet]
+  C -->|Other sites| I
 ```
 
-Only one `http_get` checker is supported. Its configuration key is not a rule name; the following fixed status names are used in DNS, HTTP and TLS rules.
-
-| Parameter | Description |
-| --- | --- |
-| `timeout` | Direct check timeout (default: `5s`) |
-| `read_size` | Minimum received byte count, including protocol overhead (default: 0) |
-| `parallel` | Number of parallel direct checks (default: one) |
-| `proxy` | Proxy URL for checking failed direct connections |
-| `proxy_timeout` | Proxy check timeout |
-| `sni` | Alternative SNI for detecting SNI blocking |
-| `sni_timeout` | Alternative SNI check timeout |
-| `status_code` | HTTP status to compare via proxy; repeat for multiple codes |
-| `status_proxy` | Proxy for status comparison (defaults to `proxy`) |
-| `status_timeout` | Status comparison timeout |
-
-The additional timeouts default to the direct check timeout.
-
-| Rule name | Meaning |
-| --- | --- |
-| `direct_ok` | Direct HTTP response meets the read threshold |
-| `direct_no_body` | Direct HTTP response below the read threshold |
-| `direct_no_http` | Bytes received but no HTTP response |
-| `direct_throttled` | Read threshold not reached before timeout |
-| `direct_sni_blocked` | Alternative SNI probe suggests SNI blocking |
-| `proxy_ok` | Failed direct check, successful proxy check |
-| `proxy_status_ok` | Proxy returns a status outside the configured status list |
-| `proxy_error` | Direct and proxy checks fail |
-| `direct_error` | Direct check fails without a successful alternative check |
-
-## hosts example
+Save as `pnproxy.yaml`:
 
 ```yaml
 hosts:
   adblock: doubleclick.net googlesyndication.com
-  check: http_get timeout 3s read_size 32000 status_code 403 status_code 451 proxy http://192.168.1.3:18080  # change to proxy server
-
+  tunnel: twitter.com twimg.com t.co x.com
 dns:
-  listen: ":53"
+  listen: "192.168.1.2:53"
   rules:
     - name: adblock
-      action: static address 127.0.0.1
-    - name: proxy_ok proxy_status_ok
-      action: static address 192.168.1.2  # change to pnproxy server
-  default:
-    action: doh provider google
-
-http:
-  listen: ":80"
-  rules:
-    - name: proxy_ok proxy_status_ok
-      action: redirect scheme https
-
-tls:
-  listen: ":443"
-  rules:
-    - name: proxy_ok proxy_status_ok
-      action: proxy_pass proxy http://192.168.1.3:18080  # change to proxy server
-```
-
-# Module: DNS
-
-Run a UDP DNS server for IPv4 (A) records. Other record types are not resolved by this listener. The default upstream action configures the application's DNS resolver even without `dns.listen`.
-
-- Can protect from MITM DNS attack using [DNS over TLS](https://en.wikipedia.org/wiki/DNS_over_TLS) or [DNS over HTTPS](https://en.wikipedia.org/wiki/DNS_over_HTTPS) 
-- Can work as AdBlock like [AdGuard](https://adguard.com/)
-
-## dns listen
-
-Enable server:
-
-```yaml
-dns:
-  listen: ":53"
-```
-
-## dns action: static
-
-Rules support `static address` only. Repeat `address` to return multiple IPv4 addresses:
-
-- Useful for ad blocking.
-- Useful for routing some sites traffic through pnproxy.
-
-```yaml
-dns:
-  rules:
-    - name: adblocklist
-      action: static address 127.0.0.1
-    - name: list1 list2
-      action: static address 192.168.1.2
-```
-
-## dns action: dns
-
-Default action supports [DNS](https://en.wikipedia.org/wiki/Domain_Name_System), [DOT](https://en.wikipedia.org/wiki/DNS_over_TLS) and [DOH](https://en.wikipedia.org/wiki/DNS_over_HTTPS) upstream:
-
-- Important to use server IP-address, instead of a domain name
-
-```yaml
-dns:
-  default:
-    action: dns server 8.8.8.8
-```
-
-Support build-in providers - `cloudflare`, `google`, `quad9`, `opendns`, `yandex`:
-
-```yaml
-dns:
-  default:
-    action: dns provider google
-```
-
-## dns action: dot
-
-```yaml
-dns:
-  default:
-    action: dot provider google
-```
-
-## dns action: doh
-
-```yaml
-dns:
-  default:
-    action: doh provider google
-```
-
-## dns example
-
-Total config:
-
-```yaml
-dns:
-  listen: ":53"
-  rules:
-    - name: adblocklist
-      action: static address 127.0.0.1
-    - name: list1 list2
+      action: static address 0.0.0.0
+    - name: tunnel
       action: static address 192.168.1.2
   default:
-    action: doh provider cloudflare
-```
-
-# Module: HTTP
-
-Run an HTTP server and forward requests. Rules also apply to ordinary HTTP requests received by the Proxy module.
-
-Both `rules` and `default` support `action` (common), `listen_action` (direct listener), and `proxy_action` (forward proxy). The input-specific action overrides the common action.
-
-```yaml
+    action: doh provider google
 http:
+  listen: "192.168.1.2:80"
   rules:
     - name: tunnel
       listen_action: redirect scheme https
       proxy_action: proxy_pass proxy http://192.168.1.3:18080
+tls:
+  listen: "192.168.1.2:443"
+  rules:
+    - name: tunnel
+      action: proxy_pass proxy http://192.168.1.3:18080
+proxy:
+  listen: "192.168.1.2:3128"
+api:
+  listen: "127.0.0.1:1984"
+log:
+  level: info
 ```
 
-Enable server:
+Start pnproxy on the server:
+
+```sh
+pnproxy -config pnproxy.yaml
+```
+
+Check from a LAN device (requires `dig` and `curl`):
+
+```sh
+dig @192.168.1.2 doubleclick.net A +short
+dig @192.168.1.2 x.com A +short
+curl -I --resolve x.com:80:192.168.1.2 http://x.com/
+curl -I --resolve x.com:443:192.168.1.2 https://x.com/
+curl -I -x http://192.168.1.2:3128 https://x.com/
+```
+
+The first query should return `0.0.0.0`, the second the pnproxy LAN address, the HTTP request a 307 redirect, and the HTTPS requests should reach the upstream proxy (check its logs). Site availability and HTTP status depend on the origin. The explicit proxy does **not** apply the DNS ad-blocking rule.
+
+Keep ports 53/UDP, 80/TCP, 443/TCP and optionally 3128/TCP available; low ports may require privileges. Restrict LAN listeners with a firewall. Do not expose the API or the plain forward proxy to the Internet.
+
+## Configuration reference
+
+### General conventions
+
+The default configuration file is `pnproxy.yaml` in the working directory; use `-config PATH` to choose another. All top-level modules are optional and no listener is enabled by default. Configuration is read at startup; there is no hot reload or strict validation command.
+
+| Key | Shape | Purpose |
+| --- | --- | --- |
+| `hosts` | map of name to string | Static domain groups and one optional availability checker |
+| `dns.listen` | string | UDP DNS bind address |
+| `dns.rules` | list of name/action mappings | Static IPv4 answers |
+| `dns.default.action` | string | Process-wide upstream resolver |
+| `http.listen` | string | Direct plaintext HTTP bind address |
+| `http.rules` | list of mappings | HTTP routing |
+| `http.default` | mapping | HTTP fallback (implicit `raw_pass`) |
+| `tls.listen` | string | TCP TLS/SNI bind address |
+| `tls.rules` | list of mappings | TLS routing |
+| `tls.default` | mapping | TLS fallback (implicit `raw_pass`) |
+| `tls.acme` | mapping | Certificate issuance/cache |
+| `proxy.listen` | string | Plain HTTP forward proxy |
+| `api.listen` | string | Diagnostic HTTP API |
+| `log.level` | string | Logging; default `info` |
+
+Bind examples: `127.0.0.1:3128` (local only), `192.168.1.2:3128` (one interface), `":3128"` (wildcard, use firewall). Rules and upstream DNS work even without the corresponding listening socket.
+
+Actions are whitespace-separated strings: `action key value key value`. A rule's `name` can contain multiple space-separated names. Repeated parameters are meaningful where specified (e.g. `address`, `status_code`); other consumers normally read the first value. There is no inner shell-style quoting or environment-variable expansion. Unknown fields/parameters can be ignored; unmatched trailing tokens are ignored. Invalid config is logged rather than necessarily stopping startup. Inspect logs after changes.
+
+Timeout parameters accept nonnegative Go durations (e.g. `250ms`, `5s`, `1m`), or positive integers interpreted as seconds. Invalid/negative values use the caller's default. Zero disables a deadline where explicitly checked by the handler; the checker uses a context timeout, so zero there expires immediately.
+
+### Hosts
+
+Static groups are strings, not YAML sequences. Use lower-case fully qualified names, without wildcards or trailing dots:
 
 ```yaml
-http:
-  listen: ":80"
+hosts:
+  media: example.org media.example.net
+  local: >-
+    app.home.arpa
+    dashboard.home.arpa
 ```
 
-## http action: redirect
+Static lookup matches the full name first, then parent suffixes from the broadest matching suffix inward. An exact entry can override a parent; overlapping parent groups are not longest-suffix-first. The same exact name in multiple groups produces a warning and the lexicographically smaller group name wins. Static groups take precedence over dynamic checks. The first words `domain`, `subdomain` and `address` are reserved/unsupported, not group syntax.
 
-Rules action supports setting `redirect scheme https` with optional code:
+#### Dynamic classifier: http_get
 
-- Useful for redirect all sites traffic to TLS module.
+Configure at most one checker. The map key is arbitrary and does not become a routing category. The checker probes `https://HOST` and returns one of the fixed names below.
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `timeout` | `5s` | Direct probe deadline |
+| `read_size` | `0` | Minimum received wire bytes, including TLS/HTTP overhead; 0 skips body threshold |
+| `parallel` | `0` (one probe) | Values >1 run concurrent direct probes; first positive HTTP status wins |
+| `proxy` | unset | Proxy URL for testing direct failures |
+| `proxy_timeout` | direct timeout | Proxy probe deadline |
+| `sni` | unset | Alternate SNI for diagnostic probe; certificate verification disabled for this probe only |
+| `sni_timeout` | direct timeout | Alternate-SNI probe deadline |
+| `status_code` | unset | Repeat to compare selected direct HTTP status codes |
+| `status_proxy` | `proxy`, if set | Proxy URL for status comparison |
+| `status_timeout` | direct timeout | Status comparison deadline |
+
+| Routing name | Meaning |
+| --- | --- |
+| `direct_ok` | Positive HTTP status and byte threshold reached |
+| `direct_no_body` | Positive HTTP status, below threshold without context deadline |
+| `direct_throttled` | Positive HTTP status, below threshold when context expires |
+| `direct_no_http` | Received bytes without an HTTP status |
+| `direct_sni_blocked` | Direct probe received zero bytes; alternate SNI received bytes or EOF |
+| `proxy_ok` | Failed direct probe; configured proxy returned a positive HTTP status |
+| `proxy_status_ok` | Direct status matched configured list; status proxy returned a positive unlisted status |
+| `proxy_error` | Proxy probe attempted without positive status |
+| `direct_error` | Remaining direct failure |
+
+Checks are heuristics, not proof of censorship or origin health; a positive status can be 4xx or 5xx. Direct connection and TLS handshake also have 5s and 1s limits. The checker disables compression, can repeat GET requests for the byte threshold and follows a limited chain of redirects only to the original hostname or its subdomains. Do not use very large `parallel` or read thresholds. Cache lifetime is one hour, with `www.` stripped from the cache key and possible reuse of cached parent entries; it has no configured size bound or periodic eviction. Inspect the cached status names (JSON strings) through the API. Old names such as `read_body`, `status` and user-defined result labels are not supported.
+
+### DNS
+
+The inbound listener implements UDP DNS A queries only. Other record types receive empty answers; TCP DNS is not served. Synthesized A records use TTL 3600 seconds. Lookups that fail return SERVFAIL. The query concurrency limit is 256 and the resolver lookup timeout is 30s.
+
+| Location | Action | Parameters |
+| --- | --- | --- |
+| `dns.rules[].action` | `static` | Repeat `address IPv4` to return multiple A records |
+| `dns.default.action` | `dns` | `server IP` or `provider NAME`; upstream port 53, UDP/TCP |
+| `dns.default.action` | `dot` | `server IP` or `provider NAME`; upstream TCP 853, normal TLS verification |
+| `dns.default.action` | `doh` | `server IP`, full DoH URL, or `provider NAME`; HTTPS POST |
+
+| Provider | Address |
+| --- | --- |
+| `cloudflare` | 1.1.1.1 |
+| `google` | 8.8.8.8 |
+| `quad9` | 9.9.9.9 |
+| `opendns` | 208.67.222.222 |
+| `yandex` | 77.88.8.8 |
+
+A provider overrides the server parameter. Not every provider necessarily exposes every protocol with a valid IP-address certificate; verify before deployment. An IP DoH endpoint becomes `https://IP/dns-query` (IPv6 bracketed); DoH requires a 2xx response with media type `application/dns-message` and a body no larger than 65535 bytes. Invalid or IPv6 static addresses are skipped; if none remain, the upstream resolver is used. Use IP addresses for DNS/DoT upstreams to avoid recursive lookups. DoH endpoint hostnames are resolved through a separate system resolver; there is no configurable bootstrap option. No DNS upstream timeout parameter is exposed; DNS/DoT dial timeout is 5s; DoH uses a supplied deadline or 5s default.
+
+If no upstream action is configured, the Go system resolver is used. Internal lookups are **not** routed through static DNS rules. Never point pnproxy's system DNS back to its own DNS listener.
+
+### HTTP and TLS rule fields
+
+HTTP lookup lowercases the hostname and removes the port, brackets and trailing dot; the request Host is preserved. TLS lowercases the parsed SNI or CONNECT fallback hostname. DNS rules match host categories, not literal names directly. Hosts lookup is case-insensitive and removes one trailing dot from queries; HTTP/TLS exact rule names should be lowercase.
+
+| Field | HTTP | TLS |
+| --- | --- | --- |
+| `name` | Exact name(s) or hosts category | Exact name(s) or hosts category |
+| `action` | String | String or ordered list |
+| `listen_action` | String | String or ordered list |
+| `proxy_action` | String | String or ordered list |
+
+Input-specific actions override the common action. HTTP overrides must be nonempty; TLS overrides must be non-null (an explicitly empty string or empty list clears the handler). These fields also work in the `default` mapping (without `name`). If a handler is missing or invalid, lookup can continue to a classification or default; this is not an explicit deny action. Later valid declarations of the same name replace earlier rule handlers rather than merging them. Use `reject` for an explicit deny. To deny by default in both HTTP modes use `http.default.action: reject`; for public TLS listeners use `tls.default.listen_action: reject` or an explicit empty listener default and configure only the intended listener rules.
+
+### HTTP actions
+
+| Action | Parameters | Behavior |
+| --- | --- | --- |
+| `redirect` | `scheme` (https), `code` (307) | Redirect preserving request Host, path and query; supported codes: 301, 302, 303, 307, 308 |
+| `reject` | none | Return HTTP 403 without further rule lookup |
+| `raw_pass` | none | Direct plaintext HTTP to the request Host; no backend rewrite |
+| `proxy_pass` | upstream proxy parameters below | HTTP request through an upstream proxy |
+
+Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared direct transport or per-rule proxy transport. Hop-by-hop headers (including Upgrade and proxy credentials) are stripped; this module does not support WebSocket upgrades. Errors reaching upstream return HTTP 502; missing handler returns 403. No per-rule HTTP timeout or fallback action list is exposed.
+
+### TLS actions
+
+| Action | Required parameters | Optional parameters |
+| --- | --- | --- |
+| `raw_pass` | none | `host`, `port` (443), `connect_timeout`, `response_timeout` |
+| `bye_pass` | none | Same as raw_pass; Linux/Windows only |
+| `reject` | none | none |
+| `proxy_pass` | `proxy URL` or `host` and `port` | `type`, `username`, `password`, `connect_timeout`, `proxy_connect_timeout`, `response_timeout` |
+| `tcp_pass` | `host`, `port`, ACME | `connect_timeout` |
+| `http_pass` | `host`, ACME | `port` (80) |
+| `https_proxy` | ACME | `username`, `password` |
+| `mtproxy_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
+
+- `reject`: closes the connection without forwarding or trying subsequent actions.
+- `raw_pass` / `bye_pass`: raw TLS; optional backend address override changes only the TCP destination, not the ClientHello or certificate.
+- `proxy_pass`: sends the original ClientHello through HTTP CONNECT or SOCKS5. The destination is always the selected routing host on port 443; the upstream proxy host/port are not destination overrides.
+- `tcp_pass`: terminates real TLS and forwards the decrypted stream to a fixed TCP backend.
+- `http_pass`: terminates real TLS and forwards HTTP to a fixed plaintext HTTP backend, preserving Host and setting X-Forwarded-For, X-Forwarded-Host and X-Forwarded-Proto. Unlike HTTP `raw_pass`, it supports backend address rewriting.
+- `https_proxy`: terminates outer TLS then uses the shared forward-proxy handler for HTTP or inner CONNECT TLS. Basic credentials are checked on each request; wrong/missing credentials return 407 when auth is enabled. Username alone means empty password; password alone is invalid. If neither is set, no authentication is performed.
+- `mtproxy_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
+
+| Timeout | Default | Scope |
+| --- | --- | --- |
+| `connect_timeout` | 5s | TCP dial for raw/bye/tcp/MTProxy; HTTP CONNECT negotiation or SOCKS5 dial for TLS proxy_pass |
+| `proxy_connect_timeout` | 5s | TCP dial to the upstream proxy (TLS proxy_pass only) |
+| `response_timeout` | 0 | raw/bye/proxy: sending ClientHello and waiting for first upstream response bytes |
+
+Zero response timeout forwards the ClientHello without waiting for a response before entering relay. A positive timeout only checks early bytes, not a valid or successful TLS handshake. Do not apply these parameters to unsupported actions. Certificate acquisition may take up to 2 minutes.
+
+TLS action lists attempt valid handlers in order on retryable errors. Once TLS termination/Fake TLS has consumed the stream, fallback stops. Relay completion is not a health probe; an application error, TLS alert or disconnect after relay starts does not trigger a retry.
+
+#### Upstream proxy parameters
+
+For HTTP and TLS `proxy_pass`, prefer a URL:
+
+| Parameter | Description |
+| --- | --- |
+| `proxy http://HOST:PORT` | HTTP proxy, default URL port 80 |
+| `proxy socks5://HOST:PORT` | SOCKS5 proxy, default URL port 1080 |
+| `host HOST port PORT type http` | Equivalent legacy explicit proxy address |
+| `host HOST port PORT type socks5` | Equivalent SOCKS5 address |
+| `username USER password PASS` | Optional proxy credentials, or URL userinfo |
+
+TLS requires both upstream host and port after parsing. URL userinfo should percent-encode special characters. The shared URL parser supports only `http://` and `socks5://`. With explicit `type`, HTTP accepts `http`, `https`, `socks5` and `socks5h`; TLS accepts `http`, `socks5` and `socks5h`. Both default to `http` and reject unknown types. No TLS encryption to the upstream HTTP proxy is supplied by the TLS action.
+
+#### ACME
+
+`tls.acme.cache` and `tls.acme.domains` (a YAML sequence) are required to activate certificate-backed actions. `tls.acme.email` is optional. Use real public domain names, route public TCP 443 to pnproxy and persist the writable cache directory. Certificate issuance is restricted to configured names and occurs on demand using TLS-ALPN-01. No HTTP-01/DNS-01 handler or custom PEM configuration is provided.
+
+The HTTP termination actions advertise HTTP/1.1 and ACME ALPN; `tcp_pass` advertises ACME ALPN only. A successful ACME validation connection does not dial an application backend.
+
+### Proxy
+
+`proxy.listen` enables an unauthenticated plain HTTP forward proxy. The HTTP and TLS routes apply even without their own listeners. CONNECT returns 200 then expects a TLS ClientHello, not an arbitrary TCP stream; if there is no SNI, it uses the host part of the CONNECT authority. Direct TLS without a routing name is closed. CONNECT with SNI routes by that SNI even when it differs from the authority. Arbitrary destination ports, inbound SOCKS5 and UDP tunnels are not supported.
+
+### API and logging
+
+`api.listen` enables unauthenticated diagnostics. Bind to loopback; the API can expose internal data and perform requests to destinations reachable by the server.
+
+| Method and path | Result |
+| --- | --- |
+| GET `/api` | JSON version and config_path |
+| GET `/api/hosts` | Dynamic cache entries with status-name strings; null when inactive/uninitialized, not the static host groups |
+| GET `/api/request?url=...` | JSON array of diagnostic GET results; repeat url to check concurrently |
+| GET `/api/stack` | Filtered goroutine stack dump and total/skipped count |
+
+Request diagnostics default to HTTPS for URLs without a scheme, use proxy-mode HTTP/SNI rules internally and resolve names through the process resolver; no actual listener connection or static DNS answer is tested. Results may include `url`, `dns_address`, `proto`, `status_code`, `location`, `error`. Redirects are not followed. Each request gets a 30s context, but synchronous classifier work is not bound to that context. The API server has 5s header and 60s idle limits. Large batches or HTTP responses can still consume resources; no built-in access control or rate limit.
+
+`log.level`: `trace`, `debug`, `info` (default), `warn`, `error`, `fatal`, `panic`, `disabled`. Trace/debug show host classifications and route selections; inspect logs for startup errors, fallback, loop detection and upstream failures. Log timestamps use RFC3339Nano.
+
+## Practical scenarios
+
+Each numbered YAML example is an independent `pnproxy.yaml`, unless explicitly marked as an action fragment. Apply one at a time; don't concatenate duplicate module keys. Replace LAN addresses with your own; example.org/example.com are illustrative external sites and `your-domain.example` is a placeholder for a domain you own. Start pnproxy as shown in [Quick start](#quick-start), then run the checks from the indicated client/network.
+
+- [1. Plain DNS, DoT and DoH](#1-plain-dns-dot-and-doh)
+- [2. DNS ad blocking and multiple static addresses](#2-dns-ad-blocking-and-multiple-static-addresses)
+- [3. Standalone HTTP forward proxy](#3-standalone-http-forward-proxy)
+- [4. Selective forward proxy via HTTP upstream](#4-selective-forward-proxy-via-http-upstream)
+- [5. HTTP and TLS via a SOCKS5 upstream](#5-http-and-tls-via-a-socks5-upstream)
+- [6. HTTP passthrough and HTTPS redirect](#6-http-passthrough-and-https-redirect)
+- [7. TLS passthrough and backend port mapping](#7-tls-passthrough-and-backend-port-mapping)
+- [8. Separate listener and proxy actions](#8-separate-listener-and-proxy-actions)
+- [9. Automatic classification and proxy routing](#9-automatic-classification-and-proxy-routing)
+- [10. ByeDPI with explicit proxy](#10-byedpi-with-explicit-proxy)
+- [11. TLS action list and fallback](#11-tls-action-list-and-fallback)
+- [12. TLS termination for a web application (ACME)](#12-tls-termination-for-a-web-application-acme)
+- [13. TLS termination for a TCP service](#13-tls-termination-for-a-tcp-service)
+- [14. Authenticated HTTPS forward proxy](#14-authenticated-https-forward-proxy)
+- [15. Telegram Fake TLS with MTProxy backend](#15-telegram-fake-tls-with-mtproxy-backend)
+- [16. Multiple services on one public TLS port](#16-multiple-services-on-one-public-tls-port)
+- [17. Monitoring and diagnostics](#17-monitoring-and-diagnostics)
+
+### 1. Plain DNS, DoT and DoH
+
+Forward IPv4 DNS queries to an upstream resolver.
+
+```mermaid
+flowchart LR
+  C[LAN client] -->|UDP DNS| P[pnproxy DNS]
+  P -->|DNS / DoT / DoH| D[DNS provider]
+```
+
+```yaml
+dns:
+  listen: "192.168.1.2:53"
+  default:
+    action: doh provider cloudflare
+```
+
+Alternative standalone configurations (select one upstream at a time):
+
+Plain DNS:
+
+```yaml
+dns:
+  listen: "192.168.1.2:53"
+  default:
+    action: dns server 8.8.8.8
+```
+
+DNS over TLS:
+
+```yaml
+dns:
+  listen: "192.168.1.2:53"
+  default:
+    action: dot provider quad9
+```
+
+DNS over HTTPS with an explicit URL:
+
+```yaml
+dns:
+  listen: "192.168.1.2:53"
+  default:
+    action: doh server https://1.1.1.1/dns-query
+```
+
+Verify after starting each configuration:
+
+```sh
+dig @192.168.1.2 example.org A
+dig @192.168.1.2 example.org AAAA
+dig +tcp @192.168.1.2 example.org A +time=2 +tries=1
+```
+
+Only the A query should resolve through this listener. AAAA has no forwarded answer; TCP DNS is not served by pnproxy. The precise TCP error depends on the network and any other service sharing that port.
+
+**Expected / prerequisites:** A records should resolve; AAAA is not forwarded. Restart pnproxy after changing the default action. Provider connectivity and certificate validation require live testing.
+
+### 2. DNS ad blocking and multiple static addresses
+
+Sinkhole a domain list; return multiple addresses for a local service.
+
+```mermaid
+flowchart LR
+  C[LAN client] --> P[pnproxy DNS]
+  P -.->|Ads A: 0.0.0.0| C
+  P -.->|Local service A: LAN addresses| C
+  P -->|Other| D[DoH resolver]
+```
+
+```yaml
+hosts:
+  ads: doubleclick.net googlesyndication.com
+  local: app.home.arpa
+dns:
+  listen: "192.168.1.2:53"
+  rules:
+    - name: ads
+      action: static address 0.0.0.0
+    - name: local
+      action: static address 192.168.1.10 address 192.168.1.11
+  default:
+    action: doh provider cloudflare
+```
+
+Verify:
+
+```sh
+dig @192.168.1.2 doubleclick.net A +short
+dig @192.168.1.2 app.home.arpa A +short
+```
+
+**Expected / prerequisites:** Expect 0.0.0.0 and the two local IPs respectively. DNS filtering applies only to clients using this resolver.
+
+### 3. Standalone HTTP forward proxy
+
+Use pnproxy with no DNS, HTTP or TLS listening sockets.
+
+```mermaid
+flowchart LR
+  C[Browser] -->|HTTP or CONNECT| P[pnproxy 3128]
+  P -->|Direct HTTP / TLS| W[Origin]
+```
+
+```yaml
+proxy:
+  listen: "127.0.0.1:3128"
+```
+
+Verify:
+
+```sh
+curl -x http://127.0.0.1:3128 -I http://example.org/
+curl -x http://127.0.0.1:3128 -I https://example.org/
+```
+
+**Expected / prerequisites:** Both use implicit raw_pass. CONNECT expects a TLS ClientHello; SNI takes priority and the authority host is a fallback. It is not arbitrary TCP. No auth.
+
+### 4. Selective forward proxy via HTTP upstream
+
+Use HTTP and TLS routing rules on the explicit proxy only.
+
+```mermaid
+flowchart LR
+  C[Client] --> P[pnproxy 3128]
+  P -->|Selected names| U[HTTP upstream]
+  U --> W[Origin]
+  P -->|Other names| W
+```
 
 ```yaml
 http:
   rules:
-    - name: list1 list2
-      # code - any number (default - 307)
-      action: redirect scheme https
-```
-
-## http action: raw_pass
-
-Rules action supports setting `raw_pass`:
-
-```yaml
-http:
+    - name: example.org
+      action: proxy_pass proxy http://192.168.1.3:18080
+tls:
   rules:
-    - name: list1 list2
-      action: raw_pass
+    - name: example.org
+      action: proxy_pass proxy http://192.168.1.3:18080
+proxy:
+  listen: "127.0.0.1:3128"
 ```
 
-## http action: proxy_pass
+Verify:
 
-Rules action supports setting `proxy_pass`:
-
-- Useful for passing all sites traffic to additional local or remote proxy.
-
-```yaml
-http:
-  rules:
-    - name: list1 list2
-      action: proxy_pass proxy socks5://user1:pasw1@123.123.123.123:3128
+```sh
+curl -x http://127.0.0.1:3128 -I https://example.org/
+curl -x http://127.0.0.1:3128 -I http://example.org/
+curl -x http://127.0.0.1:3128 -I https://example.com/
 ```
 
-## http default action
+**Expected / prerequisites:** Observe upstream logs for selected requests. Add URL user:password@host if required; percent-encode URL credentials.
 
-Default action support all rules actions:
+### 5. HTTP and TLS via a SOCKS5 upstream
+
+Expose HTTP proxy locally while using SOCKS5 outward.
+
+```mermaid
+flowchart LR
+  C[HTTP proxy client] --> P[pnproxy 3128]
+  P -->|SOCKS5| S[Upstream 1080]
+  S --> W[Origin]
+```
 
 ```yaml
 http:
   default:
+    action: proxy_pass proxy socks5://192.168.1.3:1080
+tls:
+  default:
+    action: proxy_pass proxy socks5://192.168.1.3:1080
+proxy:
+  listen: "127.0.0.1:3128"
+```
+
+Verify:
+
+```sh
+curl -x http://127.0.0.1:3128 -I http://example.org/
+curl -x http://127.0.0.1:3128 -I https://example.org/
+```
+
+**Expected / prerequisites:** Requires working SOCKS5 server. Incoming SOCKS5 is not supported.
+
+### 6. HTTP passthrough and HTTPS redirect
+
+Select HTTP handling based on Host. This is not arbitrary backend rewriting.
+
+```mermaid
+flowchart LR
+  C[HTTP client] --> P[pnproxy 80]
+  P -->|raw_pass| W[HTTP origin]
+  P -.->|307 Location| C
+```
+
+```yaml
+http:
+  listen: "192.168.1.2:80"
+  rules:
+    - name: example.org
+      action: redirect scheme https code 307
+  default:
     action: raw_pass
 ```
 
-# Module: TLS
+Verify:
 
-Run a TCP server and route TLS connections by SNI. Like HTTP, both `rules` and `default` support `action`, `listen_action` and `proxy_action`. Each TLS action field also supports a list of actions.
+```sh
+curl -I --resolve example.org:80:192.168.1.2 'http://example.org/path?q=1'
+curl -I --resolve example.com:80:192.168.1.2 http://example.com/
+```
 
-## tls listen
+**Expected / prerequisites:** First Location should preserve path and query. The client must be able to reach HTTPS separately. Do not direct DNS resolution on pnproxy back to its own listener; the local loop guard is not a substitute for correct DNS.
 
-Enable server:
+### 7. TLS passthrough and backend port mapping
+
+Route by SNI without terminating the client's TLS.
+
+```mermaid
+flowchart LR
+  C[Client] -->|TLS SNI| P[pnproxy 443]
+  P -->|app.example.org| A[Backend TLS 10443]
+  P -->|other.example.org| B[Backend TLS 20443]
+  P -->|Default| W[Origin TLS]
+```
+
+```yaml
+tls:
+  listen: "192.168.1.2:443"
+  rules:
+    - name: app.example.org
+      action: raw_pass host 192.168.1.10 port 10443
+    - name: other.example.org
+      action: raw_pass host 192.168.1.11 port 20443
+  default:
+    action: raw_pass
+```
+
+Verify:
+
+```sh
+openssl s_client -connect 192.168.1.2:443 -servername app.example.org -verify_hostname app.example.org -verify_return_error </dev/null
+curl --resolve app.example.org:443:192.168.1.2 https://app.example.org/
+```
+
+**Expected / prerequisites:** Backend must run TLS with a trusted matching certificate. Name/port rewriting does not change SNI.
+
+### 8. Separate listener and proxy actions
+
+Use one configuration with different policies for direct and explicit proxy inputs.
+
+```mermaid
+flowchart LR
+  C[LAN client] -->|Direct HTTP / TLS| P[pnproxy listener]
+  X[Proxy client] -->|HTTP / CONNECT| Q[pnproxy proxy]
+  P --> W[Origin]
+  Q --> U[Upstream proxy]
+  U --> W
+```
+
+```yaml
+http:
+  listen: "192.168.1.2:80"
+  rules:
+    - name: example.org
+      action: raw_pass
+      proxy_action: proxy_pass proxy http://192.168.1.3:18080
+tls:
+  listen: "192.168.1.2:443"
+  rules:
+    - name: example.org
+      listen_action: raw_pass
+      proxy_action: proxy_pass proxy http://192.168.1.3:18080
+proxy:
+  listen: "192.168.1.2:3128"
+```
+
+Verify:
+
+```sh
+curl -I --resolve example.org:443:192.168.1.2 https://example.org/
+curl -I -x http://192.168.1.2:3128 https://example.org/
+```
+
+**Expected / prerequisites:** Compare upstream logs. Same hostname, different entry modes. Firewall LAN listeners.
+
+### 9. Automatic classification and proxy routing
+
+Use actual http_get result labels to route only positive proxy tests.
+
+```mermaid
+flowchart TD
+  C[Client DNS or proxy request] --> H[http_get classifier]
+  H --> D[Direct HTTPS check]
+  D -->|Selected status| S[Compare via status proxy]
+  D -->|Direct fails without bytes| P[Check via proxy]
+  S -->|Positive unlisted status| M[proxy_status_ok]
+  P -->|Positive HTTP status| N[proxy_ok]
+  M --> R[Route via upstream]
+  N --> R
+```
+
+```yaml
+hosts:
+  checks: http_get timeout 3s read_size 32000 parallel 2 proxy http://192.168.1.3:18080 proxy_timeout 4s status_code 403 status_code 451 status_timeout 4s
+dns:
+  listen: "192.168.1.2:53"
+  rules:
+    - name: proxy_ok proxy_status_ok
+      action: static address 192.168.1.2
+  default:
+    action: doh provider cloudflare
+http:
+  listen: "192.168.1.2:80"
+  rules:
+    - name: proxy_ok proxy_status_ok
+      action: proxy_pass proxy http://192.168.1.3:18080
+tls:
+  listen: "192.168.1.2:443"
+  rules:
+    - name: proxy_ok proxy_status_ok
+      action: proxy_pass proxy http://192.168.1.3:18080
+proxy:
+  listen: "127.0.0.1:3128"
+api:
+  listen: "127.0.0.1:8081"
+```
+
+Verify:
+
+```sh
+dig @192.168.1.2 example.org A
+curl -s http://127.0.0.1:8081/api/hosts
+curl -x http://127.0.0.1:3128 -I https://example.org/
+```
+
+**Expected / prerequisites:** Use controlled test hosts to trigger exact statuses. Result depends on network; cache 1h. Optional status_proxy URL and sni/sni_timeout have different probe roles; sni changes diagnostics only, not forwarding.
+
+#### Optional alternate SNI and separate status proxy
+
+The alternate SNI is only a classifier probe, not a rewrite for the visitor's TLS connection. A separate status proxy can be used to compare selected HTTP response codes.
+
+```yaml
+hosts:
+  check: >-
+    http_get timeout 3s read_size 0
+    sni alternate.example.org sni_timeout 1s
+    proxy http://192.168.1.3:18080 proxy_timeout 4s
+    status_code 403 status_code 451
+    status_proxy socks5://192.168.1.3:1080 status_timeout 4s
+tls:
+  rules:
+    - name: proxy_ok
+      action: proxy_pass proxy http://192.168.1.3:18080
+    - name: proxy_status_ok
+      action: proxy_pass proxy socks5://192.168.1.3:1080
+    - name: direct_sni_blocked
+      action:
+        - bye_pass response_timeout 2s
+        - proxy_pass proxy http://192.168.1.3:18080
+proxy:
+  listen: "127.0.0.1:3128"
+api:
+  listen: "127.0.0.1:1984"
+log:
+  level: trace
+```
+
+```sh
+curl -v -x http://127.0.0.1:3128 https://example.org/
+curl -s http://127.0.0.1:1984/api/hosts
+```
+
+**Expected / prerequisites:** Replace the alternate SNI and test target with appropriate controlled endpoints and configure both upstreams. The returned status determines routing; no particular classification is guaranteed. The alternate-SNI probe does not verify its certificate, so never use its result as an identity/authentication decision.
+
+### 10. ByeDPI with explicit proxy
+
+Apply the platform-specific TLS first-record handling to selected domains.
+
+```mermaid
+flowchart LR
+  C[Browser] -->|CONNECT| P[pnproxy 3128]
+  P -->|bye_pass| W[TLS origin]
+```
+
+```yaml
+tls:
+  rules:
+    - name: example.org
+      action: bye_pass connect_timeout 5s response_timeout 3s
+proxy:
+  listen: "127.0.0.1:3128"
+```
+
+Verify:
+
+```sh
+curl -x http://127.0.0.1:3128 -I https://example.org/
+```
+
+**Expected / prerequisites:** Linux/Windows only. Kernel and network behavior must be tested; do not assume success. On other platforms the action returns an unsupported error and a configured fallback can be attempted.
+
+### 11. TLS action list and fallback
+
+Try direct, then ByeDPI, then HTTP proxy when an early error is returned.
+
+```mermaid
+flowchart TD
+  C[TLS client] --> A[raw_pass]
+  A -->|Early error| B[bye_pass]
+  B -->|Early error| P[proxy_pass]
+  A -->|Relay| W[Origin]
+  B -->|Relay| W
+  P --> W
+```
+
+```yaml
+tls:
+  rules:
+    - name: example.org
+      action:
+        - raw_pass connect_timeout 2s response_timeout 2s
+        - bye_pass connect_timeout 2s response_timeout 2s
+        - proxy_pass proxy http://192.168.1.3:18080 proxy_connect_timeout 2s connect_timeout 3s response_timeout 3s
+proxy:
+  listen: "127.0.0.1:3128"
+log:
+  level: debug
+```
+
+Verify:
+
+```sh
+curl -v -x http://127.0.0.1:3128 https://example.org/
+```
+
+**Expected / prerequisites:** Use a controlled failure lab to verify order. No retry after relay starts or TLS is consumed. Outside Linux/Windows, `bye_pass` returns an unsupported error and the next action can run.
+
+### 12. TLS termination for a web application (ACME)
+
+Accept HTTPS, obtain certificates, forward plaintext HTTP to an existing app.
+
+```mermaid
+flowchart LR
+  C[Browser] -->|HTTPS| P[pnproxy 443]
+  P -->|HTTP| B[Web app 8080]
+  P -.->|ACME| A[Certificate authority]
+```
 
 ```yaml
 tls:
   listen: ":443"
+  acme:
+    email: admin@your-domain.example
+    cache: /config/acme
+    domains:
+      - app.your-domain.example
+  rules:
+    - name: app.your-domain.example
+      listen_action: http_pass host 127.0.0.1 port 8080
+  default:
+    listen_action: ""
+    proxy_action: raw_pass
 ```
 
-## tls action: raw_pass
+Verify:
 
-Rules action supports setting `raw_pass`:
+```sh
+# Replace the sample domain with a publicly resolvable domain first.
+curl -I https://app.YOUR_REAL_DOMAIN/
+openssl s_client -connect app.YOUR_REAL_DOMAIN:443 -servername app.YOUR_REAL_DOMAIN -verify_hostname app.YOUR_REAL_DOMAIN -verify_return_error </dev/null
+```
 
-- Useful for forward HTTPS traffic to another reverse proxies with custom port.
+**Expected / prerequisites:** Real public DNS/TCP 443, persist cache, launch app on 8080. Verify backend sees original Host and X-Forwarded headers.
+
+### 13. TLS termination for a TCP service
+
+Convert incoming TLS to a plaintext TCP stream; unlike raw_pass, backend needs no certificate.
+
+```mermaid
+flowchart LR
+  C[TLS client] -->|TLS| P[pnproxy 443]
+  P -->|Plain TCP| B[TCP service 9000]
+  P -.-> A[ACME CA]
+```
 
 ```yaml
 tls:
+  listen: ":443"
+  acme:
+    email: admin@your-domain.example
+    cache: /config/acme
+    domains:
+      - tcp.your-domain.example
   rules:
-    - name: list1 list2
-      # host - optional rewrite connection IP-address
-      # port - optional rewrite connection port
-      action: raw_pass host 123.123.123.123 port 10443
+    - name: tcp.your-domain.example
+      listen_action: tcp_pass host 127.0.0.1 port 9000 connect_timeout 5s
+  default:
+    listen_action: ""
+    proxy_action: raw_pass
 ```
 
-## tls action: bye_pass
+Verify:
 
-Forwards traffic using [byedpi](https://github.com/hufrea/byedpi) logic for Linux and Windows.
+```sh
+# Start a controlled TCP echo backend on 127.0.0.1:9000 first.
+printf 'hello\n' | openssl s_client -quiet -connect tcp.YOUR_REAL_DOMAIN:443 -servername tcp.YOUR_REAL_DOMAIN -verify_hostname tcp.YOUR_REAL_DOMAIN -verify_return_error
+```
+
+**Expected / prerequisites:** Use a real public DNS name. Verify cert and echoed data; stop the client with Ctrl+C if the backend keeps the connection open. Certificate acquisition has an extended deadline.
+
+### 14. Authenticated HTTPS forward proxy
+
+Encrypt the client-to-proxy connection and require Basic authentication.
+
+```mermaid
+flowchart LR
+  C[Client] -->|Outer TLS + proxy auth| P[pnproxy HTTPS proxy 443]
+  P -->|HTTP or inner CONNECT TLS| W[Origin]
+  P -.-> A[ACME CA]
+```
 
 ```yaml
 tls:
+  listen: ":443"
+  acme:
+    email: admin@your-domain.example
+    cache: /config/acme
+    domains:
+      - proxy.your-domain.example
   rules:
-    - name: list1 list2
-      action: bye_pass
+    - name: proxy.your-domain.example
+      listen_action: https_proxy username USER password REPLACE_WITH_STRONG_PASSWORD
+  default:
+    listen_action: ""
+    proxy_action: raw_pass
 ```
 
-## tls action: proxy_pass
+Verify:
 
-Rules action supports setting `proxy_pass`:
-
-- Useful for passing all sites traffic to additional local or remote proxy.
-
-```yaml
-tls:
-  rules:
-    - name: list1 list2
-      action: proxy_pass proxy http://user1:pasw1@123.123.123.123:3128
+```sh
+curl -v --proxy https://proxy.YOUR_REAL_DOMAIN:443 --proxy-user 'USER:YOUR_PASSWORD' https://example.org/
+curl -v --proxy https://proxy.YOUR_REAL_DOMAIN:443 https://example.org/
 ```
 
-## tls action: mtproxy_pass
+**Expected / prerequisites:** Expect an authorized tunnel to the origin and a 407 for the unauthenticated CONNECT. Replace placeholders, avoid spaces in credentials, keep config private. Other direct SNI names have no default listener; do not turn public listener into open relay. Test certificate issuance and client support.
 
-Accepts Telegram MTProxy connections using Fake TLS and forwards the unwrapped stream to an ordinary MTProxy server.
+### 15. Telegram Fake TLS with MTProxy backend
+
+Unwrap Fake TLS and relay to ordinary MTProxy; normal TLS falls back.
+
+```mermaid
+flowchart LR
+  T[Telegram client] -->|Fake TLS| P[pnproxy 443]
+  P -->|Unwrapped MTProxy| M[MTProxy 8888]
+  M --> TG[Telegram]
+  B[Browser] -->|Normal TLS| P
+  P -->|raw_pass| W[Website TLS]
+```
 
 ```yaml
 tls:
   listen: ":443"
   rules:
     - name: www.microsoft.com
-      action:
-        - mtproxy_pass host 127.0.0.1 port 8888 secret YOUR_SECRET
+      listen_action:
+        - mtproxy_pass host 127.0.0.1 port 8888 secret REPLACE_WITH_32_HEX_CHARACTERS
         - raw_pass
+  default:
+    listen_action: ""
+    proxy_action: raw_pass
 ```
 
-- `secret` - 16-byte secret in HEX, shared with the backend MTProxy.
-- `connect_timeout` - backend connection timeout (default - `5s`).
-- `raw_pass` - optional fallback for ordinary TLS connections.
+Verify:
 
-Generate a secret and run [MTProxy](https://github.com/TelegramMessenger/MTProxy) on the same host:
-
-```shell
+```sh
 SECRET=$(openssl rand -hex 16)
-echo "$SECRET"
+# Set this exact value in pnproxy.yaml and configure the ordinary MTProxy backend.
 docker run -d --name mtproxy -p 127.0.0.1:8888:443 -e SECRET="$SECRET" telegrammessenger/proxy:latest
-```
-
-Replace `YOUR_SECRET` in the configuration with the generated secret.
-Generate a Telegram proxy link using the public address of pnproxy:
-
-```shell
-HOST=YOUR_SERVER_IP
 DOMAIN=www.microsoft.com
 DOMAIN_HEX=$(printf '%s' "$DOMAIN" | xxd -p -c 256)
-echo "tg://proxy?server=$HOST&port=443&secret=ee${SECRET}${DOMAIN_HEX}"
+printf 'tg://proxy?server=%s&port=443&secret=ee%s%s\n' YOUR_PUBLIC_IP "$SECRET" "$DOMAIN_HEX"
+# Open the link in Telegram. Separately test ordinary TLS:
+openssl s_client -connect YOUR_PUBLIC_IP:443 -servername "$DOMAIN" </dev/null
 ```
 
-The domain in the client secret must match the TLS rule. No TLS certificate is required for this action.
-If pnproxy runs in Docker, use the backend container address and port instead of the host loopback address.
+**Expected / prerequisites:** Generate the secret before starting pnproxy. Choose a suitable reachable fallback domain, ensure backend secret identical and clocks synchronized. Verify compatibility with your backend image and Telegram client.
 
-## TLS termination and ACME
+### 16. Multiple services on one public TLS port
 
-The following actions terminate TLS using certificates obtained through ACME TLS-ALPN-01. Configure all three ACME fields, allow incoming TCP connections on port 443, and point the public domain to pnproxy. The cache directory must be writable and should persist across restarts.
+Share one port using exact SNI rules: web reverse, authenticated HTTPS proxy and TLS pass-through.
+
+```mermaid
+flowchart LR
+  B[Web browser] -->|app SNI| P[pnproxy 443]
+  C[Proxy client] -->|proxy SNI| P
+  D[TLS client] -->|legacy SNI| P
+  P -->|HTTP termination| A[Web app 8080]
+  P -->|Authenticated proxy| W[Internet]
+  P -->|TLS passthrough| L[Legacy TLS 10443]
+```
 
 ```yaml
 tls:
   listen: ":443"
   acme:
-    email: user@example.com
-    cache: /config/certs
+    email: admin@your-domain.example
+    cache: /config/acme
     domains:
-      - tcp.example.com
-      - web.example.com
-      - proxy.example.com
+      - app.your-domain.example
+      - proxy.your-domain.example
   rules:
-    - name: tcp.example.com
-      action: tcp_pass host 127.0.0.1 port 8080
-    - name: web.example.com
-      action: http_pass host 127.0.0.1 port 8123
-    - name: proxy.example.com
-      action: https_proxy username USER password PASSWORD
-```
-
-- `tcp_pass` forwards decrypted TCP traffic; requires `host` and `port`, supports `connect_timeout` (default: `5s`).
-- `http_pass` forwards HTTP to a plaintext HTTP backend; requires `host`, defaults to port 80, preserves Host and sets forwarded headers.
-- `https_proxy` provides an HTTPS forward proxy with optional HTTP Basic proxy authentication. Set `username` to enable authentication; `password` may be omitted (empty password). Without either parameter, authentication is disabled. Only expose unauthenticated proxies to trusted clients.
-
-The HTTP-based termination actions use HTTP/1.1.
-
-## tls default action
-
-Default action support all rules actions:
-
-```yaml
-tls:
+    - name: app.your-domain.example
+      listen_action: http_pass host 127.0.0.1 port 8080
+    - name: proxy.your-domain.example
+      listen_action: https_proxy username USER password REPLACE_WITH_STRONG_PASSWORD
+    - name: legacy.your-domain.example
+      listen_action: raw_pass host 192.168.1.10 port 10443
   default:
-    action: raw_pass
+    listen_action: ""
+    proxy_action: raw_pass
 ```
 
-## tls action timeouts
+Verify:
 
-The `raw_pass`, `bye_pass`, and `proxy_pass` actions support these timeout parameters:
-
-- `connect_timeout` limits connecting to the destination or establishing the upstream proxy tunnel. The default is `5s`.
-- `proxy_connect_timeout` limits connecting to the upstream proxy for `proxy_pass`. The default is `5s`.
-- `response_timeout` limits waiting for the first response from the destination after forwarding the ClientHello. The default is `0`.
-
-Values use Go duration syntax, such as `250ms`, `3s`, or `1m`. Use `0` to disable the timeout. Positive integer values without a unit are interpreted as seconds.
-
-```yaml
-tls:
-  rules:
-    - name: example.org
-      action: raw_pass connect_timeout 3s response_timeout 2s
+```sh
+curl -I https://app.YOUR_REAL_DOMAIN/
+curl -x https://proxy.YOUR_REAL_DOMAIN:443 --proxy-user 'USER:YOUR_PASSWORD' -I https://example.org/
+openssl s_client -connect legacy.YOUR_REAL_DOMAIN:443 -servername legacy.YOUR_REAL_DOMAIN -verify_hostname legacy.YOUR_REAL_DOMAIN -verify_return_error </dev/null
 ```
 
-## tls action list
+**Expected / prerequisites:** All service names must resolve to pnproxy. Legacy backend supplies its own cert; ACME whitelist only terminating names. Do not configure a public catch-all raw_pass.
 
-The `action` value can have multiple actions. The next action is used if the previous one returns a retryable error. Fallback stops after a TLS termination action has consumed the connection.
+### 17. Monitoring and diagnostics
 
-```yaml
-tls:
-  rules:
-    - name: example.org
-      action:
-        - bye_pass connect_timeout 1s response_timeout 1s
-        - bye_pass connect_timeout 1s response_timeout 1s
-        - bye_pass connect_timeout 1s response_timeout 1s
-        - proxy_pass proxy http://192.168.1.123:1080
+Run API on loopback; inspect routes through the same HTTP/TLS proxy-mode handlers.
+
+```mermaid
+flowchart LR
+  A[Administrator] -->|HTTP loopback| P[pnproxy API 8081]
+  P --> H[Hosts cache]
+  P --> R[HTTP and SNI router]
+  R --> W[Origin]
 ```
 
-# Module: Proxy
-
-Run an unauthenticated HTTP forward proxy. Ordinary HTTP requests use HTTP rules; CONNECT requests use TLS rules and route by the ClientHello SNI, not the CONNECT authority. Arbitrary TCP tunnels are not supported. The `proxy_action` override applies to both inputs.
-
-Only expose this listener to trusted clients.
-You can choose not to run DNS, HTTP, and TLS servers and use pnproxy only as HTTP proxy server.
-
-## proxy listen
-
-Enable server:
-
 ```yaml
-proxy:
-  listen: ":3128"
-```
-
-# Module: API
-
-Enable the diagnostic HTTP API:
-
-```yaml
-api:
-  listen: "127.0.0.1:1984"
-```
-
-- `GET /api` - application information.
-- `GET /api/hosts` - cached host check results.
-- `GET /api/request` - request diagnostics.
-- `GET /api/stack` - stack diagnostics.
-
-The API has no built-in authentication. Bind it to loopback or restrict access to trusted clients.
-
-# Example
-
-```yaml
-log:
-  level: info
-
 hosts:
-  # list of sites to block
-  adblock: doubleclick.net googlesyndication.com
-  # forward some sites to proxy
-  proxy: twitter.com twimg.com t.co x.com
-  # auto-detect blocked sites via proxy server
-  check: http_get timeout 3s read_size 32000 status_code 403 status_code 451 proxy http://192.168.1.3:18080
-
-dns:
-  listen: ":53"
-  rules:
-    # block these sites
-    - name: adblock
-      action: static address 127.0.0.1
-    # forward these sites to pnproxy server IP
-    - name: proxy proxy_ok proxy_status_ok
-      action: static address 192.168.1.2
-  default:
-    action: doh provider google
-
-http:
-  listen: ":80"
-  rules:
-    # redirect HTTP requests to HTTPS
-    - name: proxy proxy_ok proxy_status_ok
-      action: redirect scheme https
-
-tls:
-  listen: ":443"
-  rules:
-    # forward these sites to proxy server
-    - name: proxy proxy_ok proxy_status_ok
-      action: proxy_pass proxy http://192.168.1.3:18080
-
-proxy:
-  # use pnproxy as proxy server for testing purposes
-  listen: ":3128"
+  checks: http_get timeout 3s
+api:
+  listen: "127.0.0.1:8081"
+log:
+  level: debug
 ```
 
-# Tips and Tricks
+Verify:
 
-## Mikrotik DNS fail over script
+```sh
+curl -s http://127.0.0.1:8081/api
+curl -sG http://127.0.0.1:8081/api/request --data-urlencode 'url=https://example.org/' --data-urlencode 'url=http://example.com/'
+curl -s http://127.0.0.1:8081/api/hosts
+curl -s http://127.0.0.1:8081/api/stack
+```
 
-- Add as System > Scheduler > Interval `00:01:00`
+**Expected / prerequisites:** No external listeners needed. API is unauthenticated and can issue requests to destinations reachable by the server; do not expose publicly.
+
+## Deployment tips
+
+### Router DNS configuration
+
+Configure the router's DHCP server to distribute pnproxy's LAN address as the DNS server. Renew client DHCP leases or clear cached answers. Client-specific DoH, secondary DNS servers and cached answers can bypass the policy. Make sure pnproxy itself has an independent upstream resolver.
+
+### MikroTik DNS failover script
+
+Example RouterOS scheduler script (interval `00:01:00`). It chooses a public fallback DNS resolver if a test lookup through pnproxy fails and flushes the router DNS cache when switching. A fallback deliberately bypasses pnproxy's filtering/routing policy.
 
 ```
 :global server "192.168.1.2"
 
 :do {
-  :resolve google.com server $server
+  :resolve domain-name="google.com" server=$server type=ipv4
 } on-error={
   :global server "8.8.8.8"
 }
@@ -582,35 +1043,104 @@ proxy:
 }
 ```
 
-## Docker custom IP-address
+RouterOS version and DHCP/DNS settings matter; verify on your own router.
 
-In case ports 53, 80, 443 are occupied on your server, you can run pnproxy on an custom local IP address using docker.
+### Docker with published ports
 
-**compose.yml**
+```mermaid
+flowchart LR
+  C[LAN clients] --> P[Host ports 53 UDP / 80 TCP / 443 TCP / 3128 TCP]
+  P --> D[pnproxy container]
+  F[Persistent config and ACME cache] --> D
+  D --> W[Origin or upstream]
+```
+
+Example compose.yml for a configuration binding to container interfaces (e.g. :53, :80, :443, :3128); host mapping restricted to LAN address. Place the pnproxy.yaml from a relevant scenario in `./config/`, adapting listen addresses to container interfaces and backend names; for DNS redirection, advertise the published host LAN IP, not the private container IP.
 
 ```yaml
 services:
   pnproxy:
     image: alexxit/pnproxy:master
     restart: unless-stopped
-    environment:
-      - TZ=Atlantic/Bermuda
     volumes:
-      - ~/pnproxy.yaml:/config/pnproxy.yaml
-    networks:
-      vlan: {ipv4_address: 192.168.1.4}
-
-networks:
-  vlan:
-    driver: macvlan
-    driver_opts:
-      parent: eno1                # change to your adapter name `ip a`
-    ipam:
-      config:
-        - subnet: 192.168.1.0/24  # change to your network
-          gateway: 192.168.1.1    # change to your network
+      - ./config:/config
+    ports:
+      - "192.168.1.2:53:53/udp"
+      - "192.168.1.2:80:80/tcp"
+      - "192.168.1.2:443:443/tcp"
+      - "192.168.1.2:3128:3128/tcp"
 ```
 
-# Known bugs
+```sh
+docker compose config
+docker compose up -d
+docker compose logs -f pnproxy
+```
 
-In rare cases, due to [HTTP/2 connection coalescing](https://blog.cloudflare.com/connection-coalescing-experiments) technology, some site may not work properly when using a TCP/TLS Layer 4 proxy. HTTP proxy mode may help, but does not guarantee that all routing issues are avoided. In Firefox, connection coalescing can be disabled using `network.http.http2.coalesce-hostnames` where supported.
+Only publish ports for enabled modules; do not publish API blindly. For custom LAN IP use the [dedicated LAN address example](#docker-with-a-dedicated-lan-address), changing parent/subnet/gateway and container IP; host-to-container communication may need additional host networking. For public ACME, expose TCP 443 only, with appropriate firewall rules.
+
+### Docker with a dedicated LAN address
+
+If ports 53, 80 and 443 are already in use on the host, an ipvlan L2 network can put the container on its own LAN address. Adapt the parent interface, subnet and gateway, and reserve an unused address outside the DHCP allocation range.
+
+```mermaid
+flowchart LR
+  C[LAN client] -->|DNS, HTTP, TLS| D[pnproxy container 192.168.1.4]
+  D -->|ipvlan L2| R[LAN router 192.168.1.1]
+  R --> I[Internet]
+  H[Docker host] -.->|Host access may need extra setup| D
+```
+
+```yaml
+services:
+  pnproxy:
+    image: alexxit/pnproxy:master
+    restart: unless-stopped
+    volumes:
+      - ./config:/config
+    networks:
+      lan:
+        ipv4_address: 192.168.1.4
+networks:
+  lan:
+    driver: ipvlan
+    driver_opts:
+      parent: eno1
+      ipvlan_mode: l2
+    ipam:
+      config:
+        - subnet: 192.168.1.0/24
+          gateway: 192.168.1.1
+```
+
+Place the chosen `pnproxy.yaml` in `./config/`, bind listeners to the container address or wildcard and update static DNS redirection targets to 192.168.1.4. Keep the API loopback-only unless you have an independent secure access path. Use container-reachable addresses for backends; container loopback is not the Docker host. Preserve `/config` for ACME certificates.
+
+```sh
+docker compose config
+docker compose up -d
+docker compose logs pnproxy
+dig @192.168.1.4 example.org A
+```
+
+IPvlan L2 shares the parent interface’s MAC address. The container cannot communicate directly with the host through the parent interface by default. Test from another LAN device; do not assume ipvlan works on Docker Desktop or every network adapter. Use [Docker with published ports](#docker-with-published-ports) for ordinary bridge networking instead.
+
+## Limitations and security
+
+| Topic | What to expect |
+| --- | --- |
+| DNS scope | Only incoming UDP/A. Not a full recursive DNS server; no AAAA/TXT/MX forwarding, DNSSEC validation service or DNS TCP listener. Static addresses act as DNS sinkholes/redirections, not an HTTP/TLS firewall. |
+| Client bypass | Client DoH/DoT, cached DNS, alternate resolvers, IPv6 routes and QUIC/HTTP3 can bypass DNS-based routing. |
+| TLS inspection | Reads one handshake record of up to 16 KiB, not arbitrary multi-record ClientHello. TLS routing uses visible SNI (CONNECT host fallback only if empty); ECH hides the inner name. |
+| HTTP/2 coalescing | A browser can reuse one TLS connection for another origin; per-SNI routing cannot see individual HTTP/2 requests. Explicit proxy mode may help but does not guarantee isolation. |
+| CONNECT | No generic TCP tunnel; the fixed target port is normally 443. Only raw/bye actions support a fixed backend port override. |
+| HTTP forwarding | Plain HTTP module removes hop-by-hop headers and does not tunnel WebSocket upgrades. TLS http_pass is a separate reverse-proxy implementation. |
+| TLS relay | Pass-through preserves origin encryption. No application-level retry or guaranteed TCP half-close support. Fallback is limited to returned early errors. |
+| ByeDPI | Linux/Windows implementations only; socket privileges, kernel/network support and actual effectiveness vary. |
+| Fake TLS | Requires an actual compatible MTProxy backend with the same 16-byte secret; synchronized clocks. Invalid pre-handshake auth can fall back; later errors stop. |
+| ACME | Cache and domains are required; email is optional; real reachable TCP 443 and certificate authority needed. HTTP termination uses HTTP/1.1. |
+| Authentication | Only https_proxy offers built-in proxy Basic auth when username is configured. Plain HTTP proxy and diagnostics have none. |
+| Local loop guard | Guarded dials compare resolved address, protocol and registered local listener port. Cannot prevent all external or NAT loops. |
+| Configuration | No strict schema validation, reload or explicit hosts-cache bound. Invalid actions may fall through. |
+| Diagnostics | API can make internal requests and should never be publicly exposed. |
+
+Keep secrets and ACME private keys out of version control; restrict file permissions and access to listeners. Public wildcard listeners combined with raw-pass defaults can expose an unintended relay. Use fixed named services, `reject` or explicit empty listener defaults where appropriate, firewalls, and independent access control. Use `0.0.0.0` for DNS ad blocking instead of `127.0.0.1`, which can reach a service on the client itself. Client behavior may vary.
