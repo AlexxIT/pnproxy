@@ -174,7 +174,7 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 		}
 
 		// Finish if already read enought. Or if no chance to read enought.
-		if n := int(readBytes.Load()); n > c.ReadLimit || n < c.ReadLimit/3 {
+		if n := int(readBytes.Load()); n >= c.ReadLimit || n < c.ReadLimit/3 {
 			break
 		}
 	}
