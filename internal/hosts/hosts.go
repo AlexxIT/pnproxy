@@ -29,12 +29,8 @@ func Init() {
 		}
 
 		switch fields[0] {
-		case "domain":
-			panic("TODO")
-		case "subdomain":
-			panic("TODO")
-		case "address":
-			panic("TODO")
+		case "domain", "subdomain", "address":
+			log.Warn().Msgf("[hosts] unsupported action: %s", fields[0])
 		case "http_get":
 			httpGet = &HostChecker{Handler: handleHttpGet(params)}
 		default:
