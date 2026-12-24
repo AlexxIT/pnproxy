@@ -224,10 +224,14 @@ func handleProxy(params url.Values) handlerFunc {
 		return nil
 	}
 
-	if params.Get("type") == "socks5" {
-		return handleProxySOCKS5(params)
-	} else {
+	switch s := params.Get("type"); s {
+	case "", "http":
 		return handleProxyHTTP(params)
+	case "socks5", "socks5h":
+		return handleProxySOCKS5(params)
+	default:
+		log.Warn().Msgf("[tls] unknown proxy type: %s", s)
+		return nil
 	}
 }
 
