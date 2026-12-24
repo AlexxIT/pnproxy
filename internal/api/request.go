@@ -84,6 +84,8 @@ func request(ctx context.Context, url string) any {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 		}
+		defer transport.CloseIdleConnections()
+
 		res, err = transport.RoundTrip(req)
 		if err != nil {
 			result.Error = err.Error()
