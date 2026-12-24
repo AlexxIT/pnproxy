@@ -144,6 +144,11 @@ type dialFunc func(ctx context.Context, network, address string) (net.Conn, erro
 func parseDefaultAction(raw string) dialFunc {
 	if strings.TrimSpace(raw) != "" {
 		fields, params := app.ParseAction(raw)
+		if server(params) == "" {
+			log.Warn().Msg("[dns] missing or unknown upstream server")
+			return nil
+		}
+
 		switch fields[0] {
 		case "dns":
 			return dialDNS(params)
