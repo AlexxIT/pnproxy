@@ -12,7 +12,18 @@ import (
 	"github.com/AlexxIT/pnproxy/internal/app"
 )
 
-var dohClient = &http.Client{Transport: app.NewTransport()}
+var dohClient = newDoHClient()
+
+func newDoHClient() *http.Client {
+	dialer := app.NewDialer(30 * time.Second)
+	dialer.KeepAlive = 30 * time.Second
+	dialer.Resolver = &net.Resolver{}
+
+	transport := app.NewTransport()
+	transport.DialContext = dialer.DialContext
+
+	return &http.Client{Transport: transport}
+}
 
 type dohConn struct {
 	server   string
