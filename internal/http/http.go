@@ -162,6 +162,12 @@ func handleRedirect(params url.Values) http.HandlerFunc {
 	code := http.StatusTemporaryRedirect
 	if params.Has("code") {
 		code, _ = strconv.Atoi(params.Get("code"))
+		switch code {
+		case 301, 302, 303, 307, 308:
+		default:
+			log.Warn().Msgf("[http] invalid redirect code: %s", params.Get("code"))
+			return nil
+		}
 	}
 	scheme := "https"
 	if params.Has("scheme") {
