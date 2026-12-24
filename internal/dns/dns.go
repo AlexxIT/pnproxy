@@ -202,6 +202,6 @@ func dialDOH(params url.Values) dialFunc {
 	}
 
 	return func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return newDoHConn(address), nil
+		return newDoHConn(ctx, address), nil
 	}
 }

@@ -26,13 +26,14 @@ func newDoHClient() *http.Client {
 }
 
 type dohConn struct {
+	ctx      context.Context
 	server   string
 	deadline time.Time
 	request  []byte
 }
 
-func newDoHConn(server string) *dohConn {
-	return &dohConn{server: server}
+func newDoHConn(ctx context.Context, server string) *dohConn {
+	return &dohConn{ctx: ctx, server: server}
 }
 
 func (d *dohConn) Read(b []byte) (n int, err error) {
@@ -94,7 +95,7 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 		deadline = time.Now().Add(5 * time.Second)
 	}
 
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(d.ctx, deadline)
 	defer cancel()
 
 	// https://datatracker.ietf.org/doc/html/rfc8484
