@@ -13,7 +13,7 @@ type acmeConfig struct {
 }
 
 func (c acmeConfig) TLSConfig() *tls.Config {
-	if c.Email == "" || c.Cache == "" || len(c.Domains) == 0 {
+	if c.Cache == "" || len(c.Domains) == 0 {
 		return nil
 	}
 
