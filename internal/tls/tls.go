@@ -198,6 +198,9 @@ func handleRawPass(params url.Values, useByeDPI bool) handlerFunc {
 		conn := dst
 		if useByeDPI {
 			conn = byedpi.NewDesyncConn(dst.(*net.TCPConn))
+			if conn == nil {
+				return byedpi.ErrUnsupported
+			}
 		}
 
 		if err = exchangeHello(conn, src, hello, responseTimeout); err != nil {
