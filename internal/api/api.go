@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
 	"github.com/AlexxIT/pnproxy/internal/hosts"
@@ -33,7 +34,11 @@ func Init() {
 func serve(address string) {
 	log.Info().Msgf("[api] listen=%s", address)
 
-	srv := &http.Server{Addr: address}
+	srv := &http.Server{
+		Addr:              address,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	if err := app.ListenAndServe(srv); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}
