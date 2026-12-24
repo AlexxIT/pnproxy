@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"time"
@@ -117,6 +118,11 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 	// DoH responses with an HTTP error status do not contain a DNS reply.
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("doh: unexpected HTTP status: %s", res.Status)
+	}
+
+	mediaType, _, err := mime.ParseMediaType(res.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/dns-message" {
+		return nil, fmt.Errorf("doh: unexpected content type")
 	}
 
 	// A DNS message cannot exceed 65535 bytes (RFC 8484).
