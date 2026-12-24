@@ -29,6 +29,9 @@ func (c *desyncConn) Write(p []byte) (int, error) {
 	if c.failure != nil {
 		return 0, c.failure
 	}
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if c.started {
 		return c.TCPConn.Write(p)
 	}
