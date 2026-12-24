@@ -44,7 +44,7 @@ func serve(address string) {
 
 func Handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
-		src, rw, err := w.(http.Hijacker).Hijack()
+		src, rw, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			log.Warn().Err(err).Caller().Send()
 			return
