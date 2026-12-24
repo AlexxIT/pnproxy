@@ -69,6 +69,7 @@ func request(ctx context.Context, url string) any {
 	switch req.URL.Scheme {
 	case "http":
 		rec := httptest.NewRecorder()
+		rec.Body = nil
 		ihttp.Handle(rec, req, true)
 		res = rec.Result()
 	case "https":
