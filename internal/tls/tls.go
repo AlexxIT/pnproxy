@@ -69,7 +69,7 @@ func Init() {
 type handlerFunc = sni.HandlerFunc
 
 func Handle(src net.Conn) {
-	sni.Handle(src, false)
+	sni.Handle(src, false, "")
 }
 
 func serve(address string) {

@@ -13,7 +13,7 @@ const defaultMaxConcurrent = 1024
 
 var activeConnections atomic.Int32
 
-func Handle(src net.Conn, isProxy bool) {
+func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 	//noinspection GoUnhandledErrorResult
 	defer src.Close()
 	defer activeConnections.Add(-1)
@@ -35,6 +35,9 @@ func Handle(src net.Conn, isProxy bool) {
 	_ = src.SetReadDeadline(time.Time{})
 
 	domain := parseSNI(hello)
+	if domain == "" {
+		domain = fallbackHost
+	}
 	if domain == "" {
 		log.Warn().Msgf("[tls] skip empty domain remote_addr=%s", remote)
 		return

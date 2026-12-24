@@ -75,7 +75,7 @@ func request(ctx context.Context, url string) any {
 		transport := &http.Transport{
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				conn1, conn2 := net.Pipe()
-				go sni.Handle(conn2, true)
+				go sni.Handle(conn2, true, req.URL.Hostname())
 				return conn1, nil
 			},
 			ForceAttemptHTTP2:     true,

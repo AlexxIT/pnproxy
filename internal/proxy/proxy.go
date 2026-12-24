@@ -58,7 +58,8 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 			src = &bufferedConn{Conn: src, reader: rw.Reader}
 		}
 
-		sni.Handle(src, true)
+		host, _, _ := net.SplitHostPort(r.Host)
+		sni.Handle(src, true, host)
 	} else {
 		r.RequestURI = ""
 
