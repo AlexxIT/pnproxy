@@ -74,19 +74,20 @@ func (d *dohConn) SetDeadline(t time.Time) error {
 }
 
 func (d *dohConn) SetReadDeadline(t time.Time) error {
-	panic("not implemented")
+	return d.SetDeadline(t)
 }
 
 func (d *dohConn) SetWriteDeadline(t time.Time) error {
-	panic("not implemented")
+	return d.SetDeadline(t)
 }
 
-func (d *dohConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
-	panic("not implemented")
+func (d *dohConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	n, err := d.Read(p)
+	return n, nil, err
 }
 
-func (d *dohConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-	panic("not implemented")
+func (d *dohConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	return d.Write(p)
 }
 
 func (d *dohConn) query(b []byte) ([]byte, error) {
