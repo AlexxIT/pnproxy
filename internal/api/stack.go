@@ -28,9 +28,18 @@ var stackSkip = [][]byte{
 
 func apiStack(w http.ResponseWriter, r *http.Request) {
 	sep := []byte("\n\n")
-	buf := make([]byte, 65535)
-	i := 0
-	n := runtime.Stack(buf, true)
+
+	buf := make([]byte, 65536)
+	var i, n int
+
+	for {
+		n = runtime.Stack(buf, true)
+		if n < len(buf) {
+			break
+		}
+		buf = make([]byte, len(buf)*2)
+	}
+
 	skipped := 0
 	for _, item := range bytes.Split(buf[:n], sep) {
 		for _, skip := range stackSkip {
@@ -45,10 +54,11 @@ func apiStack(w http.ResponseWriter, r *http.Request) {
 			i += copy(buf[i:], sep)
 		}
 	}
-	i += copy(buf[i:], fmt.Sprintf(
-		"Total: %d, Skipped: %d", runtime.NumGoroutine(), skipped),
+
+	buf = fmt.Appendf(buf[:i],
+		"Total: %d, Skipped: %d", runtime.NumGoroutine(), skipped,
 	)
 
 	w.Header().Add("Content-Type", "text/plain")
-	_, _ = w.Write(buf[:i])
+	_, _ = w.Write(buf)
 }
