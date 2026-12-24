@@ -110,6 +110,10 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 	client := http.Client{
 		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return http.ErrUseLastResponse
+			}
+
 			// Allow redirects to same or subdomain
 			host := strings.ToLower(req.URL.Hostname())
 			origin := strings.ToLower(via[0].URL.Hostname())
