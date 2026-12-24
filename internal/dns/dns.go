@@ -44,8 +44,14 @@ func Init() {
 			log.Debug().Msgf("[dns] static address for %s", names)
 			for _, name := range names {
 				var ips []net.IP
-				for _, ip := range params["address"] {
-					ips = append(ips, net.ParseIP(ip))
+				for _, address := range params["address"] {
+					ip := net.ParseIP(address).To4()
+					if ip == nil {
+						log.Warn().Msgf("[dns] invalid IPv4 address: %s", address)
+						continue
+					}
+
+					ips = append(ips, ip)
 				}
 				static[name] = ips
 			}
