@@ -438,7 +438,7 @@ tls:
 
 - `tcp_pass` forwards decrypted TCP traffic; requires `host` and `port`, supports `connect_timeout` (default: `5s`).
 - `http_pass` forwards HTTP to a plaintext HTTP backend; requires `host`, defaults to port 80, preserves Host and sets forwarded headers.
-- `https_proxy` provides an HTTPS forward proxy using HTTP Basic proxy authentication. Both username and password are required.
+- `https_proxy` provides an HTTPS forward proxy with optional HTTP Basic proxy authentication. Set `username` to enable authentication; `password` may be omitted (empty password). Without either parameter, authentication is disabled. Only expose unauthenticated proxies to trusted clients.
 
 The HTTP-based termination actions use HTTP/1.1.
 
