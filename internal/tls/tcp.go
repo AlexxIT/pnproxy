@@ -23,6 +23,8 @@ func handleTCP(params url.Values) handlerFunc {
 
 	config := serverTLSConfig.Clone()
 	config.NextProtos = []string{acme.ALPNProto}
+	configureCertificateDeadline(config)
+
 	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
 	dialer := net.Dialer{Timeout: pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)}
 
