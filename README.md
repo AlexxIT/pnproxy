@@ -308,7 +308,7 @@ TLS requires both upstream host and port after parsing. URL userinfo should perc
 
 #### ACME
 
-`tls.acme.cache` and `tls.acme.domains` (a YAML sequence) are required to activate certificate-backed actions. `tls.acme.email` is optional. Use real public domain names, route public TCP 443 to pnproxy and persist the writable cache directory. Certificate issuance is restricted to configured names and occurs on demand using TLS-ALPN-01. No HTTP-01/DNS-01 handler or custom PEM configuration is provided.
+`tls.acme.cache` and `tls.acme.hosts` (a YAML sequence) are required to activate certificate-backed actions. `tls.acme.email` is optional. Use real public domain names, route public TCP 443 to pnproxy and persist the writable cache directory. Certificate issuance is restricted to configured names and occurs on demand using TLS-ALPN-01. No HTTP-01/DNS-01 handler or custom PEM configuration is provided.
 
 The HTTP termination actions advertise HTTP/1.1 and ACME ALPN; `tcp_pass` advertises ACME ALPN only. A successful ACME validation connection does not dial an application backend.
 
@@ -808,7 +808,7 @@ tls:
   acme:
     email: admin@your-domain.example
     cache: /config/acme
-    domains:
+    hosts:
       - app.your-domain.example
   rules:
     - name: app.your-domain.example
@@ -845,7 +845,7 @@ tls:
   acme:
     email: admin@your-domain.example
     cache: /config/acme
-    domains:
+    hosts:
       - tcp.your-domain.example
   rules:
     - name: tcp.your-domain.example
@@ -881,7 +881,7 @@ tls:
   acme:
     email: admin@your-domain.example
     cache: /config/acme
-    domains:
+    hosts:
       - proxy.your-domain.example
   rules:
     - name: proxy.your-domain.example
@@ -961,7 +961,7 @@ tls:
   acme:
     email: admin@your-domain.example
     cache: /config/acme
-    domains:
+    hosts:
       - app.your-domain.example
       - proxy.your-domain.example
   rules:
@@ -1137,7 +1137,7 @@ IPvlan L2 shares the parent interface’s MAC address. The container cannot comm
 | TLS relay | Pass-through preserves origin encryption. No application-level retry or guaranteed TCP half-close support. Fallback is limited to returned early errors. |
 | ByeDPI | Linux/Windows implementations only; socket privileges, kernel/network support and actual effectiveness vary. |
 | Fake TLS | Requires an actual compatible MTProxy backend with the same 16-byte secret; synchronized clocks. Invalid pre-handshake auth can fall back; later errors stop. |
-| ACME | Cache and domains are required; email is optional; real reachable TCP 443 and certificate authority needed. HTTP termination uses HTTP/1.1. |
+| ACME | Cache and hosts are required; email is optional; real reachable TCP 443 and certificate authority needed. HTTP termination uses HTTP/1.1. |
 | Authentication | Only https_proxy offers built-in proxy Basic auth when username is configured. Plain HTTP proxy and diagnostics have none. |
 | Local loop guard | Guarded dials compare resolved address, protocol and registered local listener port. Cannot prevent all external or NAT loops. |
 | Configuration | No strict schema validation, reload or explicit hosts-cache bound. Invalid actions may fall through. |
