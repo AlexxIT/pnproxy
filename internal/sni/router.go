@@ -2,6 +2,7 @@ package sni
 
 import (
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -42,6 +43,8 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 		log.Warn().Msgf("[tls] skip empty domain remote_addr=%s", remote)
 		return
 	}
+
+	domain = strings.ToLower(domain)
 
 	handler, rule := findHandler(domain, isProxy)
 	if handler == nil {
