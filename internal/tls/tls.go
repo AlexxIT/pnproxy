@@ -252,6 +252,10 @@ func handleProxyHTTP(params url.Values) handlerFunc {
 	dialer := app.NewDialer(proxyConnectTimeout)
 
 	return func(src net.Conn, host string, hello []byte) error {
+		if strings.ContainsAny(host, "\r\n\t ") {
+			return errors.New("proxy CONNECT: invalid host")
+		}
+
 		dst, err := dialer.Dial("tcp", address)
 		if err != nil {
 			return err
