@@ -114,6 +114,10 @@ func parseAction(raw any) handlerFunc {
 		if strings.TrimSpace(raw) != "" {
 			fields, params := app.ParseAction(raw)
 			switch fields[0] {
+			case "reject":
+				return func(conn net.Conn, host string, hello []byte) error {
+					return nil
+				}
 			case "raw_pass":
 				return handleRaw(params)
 			case "bye_pass":

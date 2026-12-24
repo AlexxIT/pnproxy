@@ -146,6 +146,10 @@ func parseAction(raw string) http.HandlerFunc {
 	if strings.TrimSpace(raw) != "" {
 		fields, params := app.ParseAction(raw)
 		switch fields[0] {
+		case "reject":
+			return func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+			}
 		case "redirect":
 			return handleRedirect(params)
 		case "raw_pass":
