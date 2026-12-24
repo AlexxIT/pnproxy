@@ -20,11 +20,11 @@ func main() {
 	app.Init()   // before all
 	hosts.Init() // before others
 
-	api.Init()
 	dns.Init()
 	tls.Init()
 	http.Init()
 	proxy.Init()
+	api.Init()
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
