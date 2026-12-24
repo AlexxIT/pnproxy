@@ -24,8 +24,11 @@ func handleHTTPPass(params url.Values) handlerFunc {
 		Host:   net.JoinHostPort(host, port),
 	}
 
+	transport := app.NewTransport()
+	transport.Proxy = nil
+
 	proxy := &httputil.ReverseProxy{
-		Transport: app.NewTransport(),
+		Transport: transport,
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			// Preserve the original Host for upstream virtual hosts.
