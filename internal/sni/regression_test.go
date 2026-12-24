@@ -3,6 +3,7 @@ package sni
 import (
 	"bytes"
 	"testing"
+	"testing/iotest"
 )
 
 func TestReadClientHelloRecord(t *testing.T) {
@@ -10,7 +11,7 @@ func TestReadClientHelloRecord(t *testing.T) {
 	next := []byte{0x17, 3, 3, 0, 1, 0}
 	r := bytes.NewReader(append(append([]byte(nil), hello...), next...))
 
-	got, err := readClientHello(r)
+	got, err := readClientHello(iotest.OneByteReader(r))
 	if err != nil || !bytes.Equal(got, hello) || r.Len() != len(next) {
 		t.Fatalf("record = %x, err = %v, remaining = %d", got, err, r.Len())
 	}

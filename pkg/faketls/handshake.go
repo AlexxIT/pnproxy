@@ -39,14 +39,14 @@ func (s *Server) digest(parts ...[]byte) []byte {
 
 func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 	// Check the record and handshake headers before accessing their fields.
-	if len(hello) < 80 || hello[0] != 22 || hello[1] != 3 || hello[2] != 1 {
+	if len(hello) < 84 || len(hello)-5 > maxRecordSize || hello[0] != 22 || hello[1] != 3 || hello[2] != 1 {
 		return 0, ErrHandshake
 	}
 	if int(binary.BigEndian.Uint16(hello[3:5])) != len(hello)-5 || hello[5] != 1 {
 		return 0, ErrHandshake
 	}
 	length := int(hello[6])<<16 | int(hello[7])<<8 | int(hello[8])
-	if length != len(hello)-9 || hello[43] != 32 {
+	if length != len(hello)-9 || hello[9] != 3 || hello[10] != 3 || hello[43] != 32 {
 		return 0, ErrHandshake
 	}
 
@@ -66,7 +66,7 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 
 	// Select a TLS 1.3 cipher suite offered by the client.
 	n := int(binary.BigEndian.Uint16(hello[76:78]))
-	if n < 2 || n%2 != 0 || n > len(hello)-78 {
+	if n < 2 || n%2 != 0 || n > len(hello)-82 {
 		return 0, ErrHandshake
 	}
 	var suite byte
@@ -78,6 +78,26 @@ func (s *Server) authenticate(hello []byte, now time.Time) (byte, error) {
 	}
 	if suite == 0 {
 		return 0, ErrHandshake
+	}
+
+	// Validate the remaining ClientHello vectors before accepting it.
+	rest := hello[78+n:]
+	if rest[0] != 1 || rest[1] != 0 {
+		return 0, ErrHandshake
+	}
+	extensions := rest[4:]
+	if int(binary.BigEndian.Uint16(rest[2:4])) != len(extensions) {
+		return 0, ErrHandshake
+	}
+	for len(extensions) > 0 {
+		if len(extensions) < 4 {
+			return 0, ErrHandshake
+		}
+		size := int(binary.BigEndian.Uint16(extensions[2:4]))
+		if size > len(extensions)-4 {
+			return 0, ErrHandshake
+		}
+		extensions = extensions[4+size:]
 	}
 
 	// Reject previously accepted handshakes within the timestamp window.

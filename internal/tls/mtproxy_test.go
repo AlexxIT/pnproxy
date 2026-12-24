@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/url"
@@ -15,10 +16,10 @@ import (
 )
 
 func mtproxyHello(secret []byte) []byte {
-	hello := make([]byte, 80)
-	copy(hello, []byte{22, 3, 1, 0, 75, 1, 0, 0, 71, 3, 3})
+	hello := make([]byte, 91)
+	copy(hello, []byte{22, 3, 1, 0, 86, 1, 0, 0, 82, 3, 3})
 	hello[43] = 32
-	copy(hello[76:], []byte{0, 2, 0x13, 1})
+	copy(hello[76:], []byte{0, 2, 0x13, 1, 1, 0, 0, 7, 0, 43, 0, 3, 2, 3, 4})
 	mac := hmac.New(sha256.New, secret)
 	_, _ = mac.Write(hello)
 	copy(hello[11:43], mac.Sum(nil))
@@ -48,19 +49,7 @@ func TestMTProxyPass(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- handler(src, "", mtproxyHello(make([]byte, 16))) }()
 
-	// Read the three server handshake records.
-	for _, typ := range []byte{22, 20, 23} {
-		var header [5]byte
-		if _, err = io.ReadFull(client, header[:]); err != nil {
-			t.Fatal(err)
-		}
-		if header[0] != typ {
-			t.Fatalf("record type: %d", header[0])
-		}
-		if _, err = io.CopyN(io.Discard, client, int64(binary.BigEndian.Uint16(header[3:]))); err != nil {
-			t.Fatal(err)
-		}
-	}
+	readMTProxyServerHello(t, client)
 	if _, err = client.Write([]byte{20, 3, 3, 0, 1, 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -114,5 +103,51 @@ func TestMTProxyPassInvalidSecret(t *testing.T) {
 	hello := mtproxyHello(bytes.Repeat([]byte{1}, 16))
 	if err := handler(src, "", hello); err != faketls.ErrHandshake {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestMTProxyPassBackendFailure(t *testing.T) {
+	// The first Dial fails after the handshake. The second action must not run.
+	handler := handleMulti([]any{
+		"mtproxy_pass host 127.0.0.1 port 65536 secret 00000000000000000000000000000000",
+		"raw_pass host 127.0.0.1 port 65536",
+	})
+	if handler == nil {
+		t.Fatal("invalid handler")
+	}
+	src, client := net.Pipe()
+	defer src.Close()
+	defer client.Close()
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	done := make(chan error, 1)
+	go func() { done <- handler(src, "", mtproxyHello(make([]byte, 16))) }()
+
+	readMTProxyServerHello(t, client)
+	if _, err := client.Write([]byte{20, 3, 3, 0, 1, 1}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, errTLSConsumed) || errors.Is(err, faketls.ErrHandshake) {
+			t.Fatalf("unexpected backend error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not return")
+	}
+}
+
+func readMTProxyServerHello(t *testing.T, client net.Conn) {
+	t.Helper()
+	for _, typ := range []byte{22, 20, 23} {
+		var header [5]byte
+		if _, err := io.ReadFull(client, header[:]); err != nil {
+			t.Fatal(err)
+		}
+		if header[0] != typ {
+			t.Fatalf("record type: %d", header[0])
+		}
+		if _, err := io.CopyN(io.Discard, client, int64(binary.BigEndian.Uint16(header[3:]))); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

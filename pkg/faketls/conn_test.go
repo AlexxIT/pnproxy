@@ -51,3 +51,47 @@ func TestInvalidRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestFragmentedRecord(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	deadline := time.Now().Add(time.Second)
+	_ = a.SetDeadline(deadline)
+	_ = b.SetDeadline(deadline)
+
+	done := make(chan error, 1)
+	go func() {
+		defer a.Close()
+		for _, v := range []byte{0x17, 3, 3, 0, 3, 1, 2, 3} {
+			if _, err := a.Write([]byte{v}); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	c := NewConn(b)
+	got, err := io.ReadAll(c)
+	if err != nil || !bytes.Equal(got, []byte{1, 2, 3}) {
+		t.Fatalf("payload = %x, err = %v", got, err)
+	}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTruncatedRecord(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	_ = b.SetDeadline(time.Now().Add(time.Second))
+	go func() {
+		defer a.Close()
+		_, _ = a.Write([]byte{0x17, 3, 3, 0, 3, 1, 2})
+	}()
+	got, err := io.ReadAll(NewConn(b))
+	if err != io.ErrUnexpectedEOF || !bytes.Equal(got, []byte{1, 2}) {
+		t.Fatalf("payload = %x, err = %v", got, err)
+	}
+}

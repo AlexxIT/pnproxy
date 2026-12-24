@@ -55,6 +55,9 @@ func (c *Conn) Read(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(p)
 	c.remaining -= n
+	if err == io.EOF && c.remaining != 0 {
+		err = io.ErrUnexpectedEOF
+	}
 	return n, err
 }
 
