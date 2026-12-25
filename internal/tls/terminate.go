@@ -5,7 +5,10 @@ import (
 	"crypto/tls"
 	"io"
 	"net"
+	"os"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 // replayConn replays the ClientHello consumed by the SNI router.
@@ -15,7 +18,12 @@ type replayConn struct {
 }
 
 func (c *replayConn) Read(p []byte) (int, error) {
-	return c.reader.Read(p)
+	n, err := c.reader.Read(p)
+	// TLS treats non-temporary read errors as permanent, even after a deadline reset.
+	if err == yamux.ErrTimeout {
+		err = os.ErrDeadlineExceeded
+	}
+	return n, err
 }
 
 func configureCertificateDeadline(config *tls.Config) {
