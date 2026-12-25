@@ -159,6 +159,7 @@ The default configuration file is `pnproxy.yaml` in the working directory; use `
 | `tls.rules` | list of mappings | TLS routing |
 | `tls.default` | mapping | TLS fallback (implicit `raw_pass`) |
 | `tls.acme` | mapping | Certificate issuance/cache |
+| `tunnel.url` | string | Outgoing reverse tunnel URL |
 | `proxy.listen` | string | Plain HTTP forward proxy |
 | `api.listen` | string | Diagnostic HTTP API |
 | `log.level` | string | Logging; default `info` |
@@ -272,6 +273,8 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 | `tcp_pass` | `host`, `port`, ACME | `connect_timeout` |
 | `http_pass` | `host`, ACME | `port` (80) |
 | `https_proxy` | ACME | `username`, `password` |
+| `tunnel_server` | `password`, ACME | none |
+| `tunnel_raw_pass` | `username` | none |
 | `mtproxy_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
 
 - `reject`: closes the connection without forwarding or trying subsequent actions.
@@ -280,6 +283,8 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 - `tcp_pass`: terminates real TLS and forwards the decrypted stream to a fixed TCP backend.
 - `http_pass`: terminates real TLS and forwards HTTP to a fixed plaintext HTTP backend, preserving Host and setting X-Forwarded-For, X-Forwarded-Host and X-Forwarded-Proto. Unlike HTTP `raw_pass`, it supports backend address rewriting.
 - `https_proxy`: terminates outer TLS then uses the shared forward-proxy handler for HTTP or inner CONNECT TLS. Basic credentials are checked on each request; wrong/missing credentials return 407 when auth is enabled. Username alone means empty password; password alone is invalid. If neither is set, no authentication is performed.
+- `tunnel_raw_pass`: forwards the original TLS stream to a named tunnel.
+- `tunnel_server`: accepts authenticated reverse tunnels over TLS + Yamux; see [Tunnel](#tunnel).
 - `mtproxy_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
 
 | Timeout | Default | Scope |
@@ -311,6 +316,45 @@ TLS requires both upstream host and port after parsing. URL userinfo should perc
 `tls.acme.cache` and `tls.acme.hosts` (a YAML sequence) are required to activate certificate-backed actions. `tls.acme.email` is optional. Use real public domain names, route public TCP 443 to pnproxy and persist the writable cache directory. Certificate issuance is restricted to configured names and occurs on demand using TLS-ALPN-01. No HTTP-01/DNS-01 handler or custom PEM configuration is provided.
 
 The HTTP termination actions advertise HTTP/1.1 and ACME ALPN; `tcp_pass` advertises ACME ALPN only. A successful ACME validation connection does not dial an application backend.
+
+### Tunnel
+
+A pnproxy instance behind NAT can publish TLS services through another pnproxy instance on public TCP 443. Point both public DNS names at the public server.
+
+Public server:
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    cache: ./certs
+    hosts:
+      - tunnel.example.com
+  rules:
+    - name: tunnel.example.com
+      action: tunnel_server password SECRET
+    - name: home.example.com
+      action: tunnel_raw_pass username home
+  default:
+    action: reject
+```
+
+Private server (no local TLS listener required):
+
+```yaml
+tunnel:
+  url: tls://home:SECRET@tunnel.example.com
+tls:
+  acme:
+    cache: ./certs
+    hosts:
+      - home.example.com
+  rules:
+    - name: home.example.com
+      action: http_pass host 127.0.0.1 port 8123
+```
+
+The public server routes connections to named sessions. The URL defaults to port 443 and verifies the server certificate. A new connection with the same username replaces the old session. The client reconnects after five seconds. Raw forwarding preserves TLS and ACME traffic. Clients sharing a password can claim any username.
 
 ### Proxy
 

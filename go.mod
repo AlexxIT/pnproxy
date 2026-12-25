@@ -3,6 +3,7 @@ module github.com/AlexxIT/pnproxy
 go 1.26.0
 
 require (
+	github.com/hashicorp/yamux v0.1.2
 	github.com/miekg/dns v1.1.74
 	github.com/rs/zerolog v1.35.1
 	github.com/stretchr/testify v1.11.1

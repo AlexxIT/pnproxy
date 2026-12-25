@@ -12,6 +12,7 @@ import (
 	"github.com/AlexxIT/pnproxy/internal/http"
 	"github.com/AlexxIT/pnproxy/internal/proxy"
 	"github.com/AlexxIT/pnproxy/internal/tls"
+	"github.com/AlexxIT/pnproxy/internal/tunnel"
 )
 
 func main() {
@@ -23,6 +24,7 @@ func main() {
 	dns.Init()
 	tls.Init()
 	http.Init()
+	tunnel.Init()
 	proxy.Init()
 	api.Init()
 
