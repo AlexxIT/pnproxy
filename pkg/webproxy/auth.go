@@ -40,13 +40,10 @@ type tokenSigner struct {
 	key [32]byte
 }
 
-func newTokenSigner() (*tokenSigner, error) {
+func newTokenSigner() *tokenSigner {
 	s := new(tokenSigner)
-	if _, err := rand.Read(s.key[:]); err != nil {
-		return nil, err
-	}
-
-	return s, nil
+	rand.Read(s.key[:])
+	return s
 }
 
 func (s *tokenSigner) sign(kind byte, nonce []byte) []byte {
@@ -58,13 +55,11 @@ func (s *tokenSigner) sign(kind byte, nonce []byte) []byte {
 }
 
 // issue encodes a random nonce followed by its truncated MAC.
-func (s *tokenSigner) issue(kind byte) (string, error) {
+func (s *tokenSigner) issue(kind byte) string {
 	var b [32]byte
-	if _, err := rand.Read(b[:16]); err != nil {
-		return "", err
-	}
+	rand.Read(b[:16])
 	copy(b[16:], s.sign(kind, b[:16]))
-	return base64.RawURLEncoding.EncodeToString(b[:]), nil
+	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 
 func (s *tokenSigner) valid(kind byte, token string) bool {

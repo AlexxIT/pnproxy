@@ -1,6 +1,7 @@
 package webproxy
 
 import (
+	"bytes"
 	"net/http"
 	"time"
 
@@ -28,10 +29,6 @@ func serveWebSocket(w http.ResponseWriter, r *http.Request, s *session, protocol
 		return
 	}
 	defer conn.Close()
-	runWebSocket(conn, s)
-}
-
-func runWebSocket(conn *websocket.Conn, s *session) {
 	conn.SetReadLimit(maxCarrierBatch)
 	refresh := func() error { return conn.SetReadDeadline(time.Now().Add(carrierReadTimeout)) }
 	if err := refresh(); err != nil {
@@ -44,10 +41,13 @@ func runWebSocket(conn *websocket.Conn, s *session) {
 	go func() {
 		defer close(done)
 		defer conn.Close()
-		defer s.close()
+		defer s.cancel()
 		ticker := time.NewTicker(carrierPingInterval)
 		defer ticker.Stop()
 
+		var b []byte
+		buffered := 0
+		defer func() { s.budget.release(buffered) }()
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -57,50 +57,71 @@ func runWebSocket(conn *websocket.Conn, s *session) {
 					return
 				}
 			case f := <-s.output:
-				b, err := appendFrame(nil, f, false)
-				if err != nil {
-					return
-				}
+				b = b[:0]
 				// Drain ready frames without delaying the first frame.
-				for n := 1; n < maxBatchFrames && len(b) <= maxCarrierBatch-maxFramePayload-frameHeaderSize; n++ {
+			drain:
+				for n := 1; ; n++ {
+					var err error
+					if f.typ == frameData {
+						buffered += cap(f.payload)
+					}
+					b, err = appendFrame(b, f, false)
+					if err != nil {
+						return
+					}
+					if n == maxBatchFrames || len(b) > maxCarrierBatch-maxFramePayload-frameHeaderSize {
+						break
+					}
 					select {
-					case next := <-s.output:
-						b, err = appendFrame(b, next, false)
-						if err != nil {
-							return
-						}
+					case f = <-s.output:
 					default:
-						goto send
+						break drain
 					}
 				}
-			send:
-				if err = conn.SetWriteDeadline(time.Now().Add(carrierWriteTimeout)); err != nil {
+				if err := conn.SetWriteDeadline(time.Now().Add(carrierWriteTimeout)); err != nil {
 					return
 				}
-				if err = conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
+				if err := conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
 					return
+				}
+				s.budget.release(buffered)
+				buffered = 0
+
+				// Reuse small batches without retaining large buffers.
+				if cap(b) > 2*streamChunk {
+					b = nil
 				}
 			}
 		}
 	}()
 
 	defer func() {
-		s.close()
+		s.cancel()
 		_ = conn.Close()
 		<-done
 	}()
 
 	// The HTTP handler owns the carrier reader until the session ends.
+	var input bytes.Buffer
 	for {
-		typ, b, err := conn.ReadMessage()
+		typ, reader, err := conn.NextReader()
 		if err != nil || typ != websocket.BinaryMessage {
+			return
+		}
+		if _, err := input.ReadFrom(reader); err != nil {
 			return
 		}
 		if err := refresh(); err != nil {
 			return
 		}
-		if err := s.handleBatch(b); err != nil {
+		if err := s.handleBatch(input.Bytes()); err != nil {
 			return
+		}
+
+		if input.Cap() > 2*streamChunk {
+			input = bytes.Buffer{}
+		} else {
+			input.Reset()
 		}
 	}
 }

@@ -26,21 +26,21 @@
         }).catch(() => {});
         if (port) port.postMessage({t: 'close'});
     }
-    function frames(value) {
+    function frames(value, split) {
         if (!(value instanceof ArrayBuffer) || !value.byteLength || value.byteLength > maxBatch) throw Error('batch');
-        const view = new DataView(value), result = [];
-        for (let i = 0; i < value.byteLength;) {
-            if (value.byteLength - i < 8 || result.length >= 4096) throw Error('header');
+        const view = new DataView(value), result = split ? [] : null;
+        for (let i = 0, n = 0; i < value.byteLength; n++) {
+            if (value.byteLength - i < 8 || n >= 4096) throw Error('header');
             const length = view.getUint32(i + 4);
             if (length > 1048576 || i + 8 + length > value.byteLength) throw Error('length');
-            result.push(value.slice(i, i + 8 + length));
+            if (result) result.push(value.slice(i, i + 8 + length));
             i += 8 + length;
         }
         return result;
     }
     async function start(value) {
-        const hello = new Uint8Array(value);
-        if (hello.length !== 9 || hello[0] !== 16 || hello[1] || hello[2] || hello[3] || hello[4] || hello[5] || hello[6] || hello[7] !== 1 || hello[8] !== 1) throw Error('hello');
+        const hello = new DataView(value);
+        if (hello.byteLength !== 9 || hello.getUint32(0) !== 0x10000000 || hello.getUint32(4) !== 1 || hello.getUint8(8) !== 1) throw Error('hello');
         const deadline = Date.now() + 90000;
         let response;
         for (;;) {
@@ -55,7 +55,8 @@
         token = response.headers.get('X-Session-Token');
         if (!/^[A-Za-z0-9_-]{43}$/.test(token || '')) throw Error('token');
         const welcome = await response.arrayBuffer();
-        if (welcome.byteLength !== 8 || new Uint8Array(welcome)[0] !== 17 || new Uint8Array(welcome).slice(1).some(Boolean)) throw Error('welcome');
+        const header = new DataView(welcome);
+        if (header.byteLength !== 8 || header.getUint32(0) !== 0x11000000 || header.getUint32(4) !== 0) throw Error('welcome');
         if (closed) return;
         const protocol = 'tproxy-v1.' + token;
         socket = new WebSocket('wss://' + location.host + '/api/v1/ws', protocol);
@@ -65,7 +66,7 @@
             port.postMessage(welcome);
         };
         socket.onmessage = event => {
-            try { for (const frame of frames(event.data)) port.postMessage(frame); }
+            try { for (const frame of frames(event.data, true)) port.postMessage(frame); }
             catch (_) { close(); }
         };
         socket.onerror = socket.onclose = close;

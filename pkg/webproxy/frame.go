@@ -74,7 +74,10 @@ func appendFrame(dst []byte, f frame, fromClient bool) ([]byte, error) {
 // parseFrames validates a complete carrier batch before any frame is applied.
 // Payload slices reference the original batch.
 func parseFrames(b []byte, fromClient bool) ([]frame, error) {
-	var frames []frame
+	return parseFramesInto(nil, b, fromClient)
+}
+
+func parseFramesInto(frames []frame, b []byte, fromClient bool) ([]frame, error) {
 	for len(b) != 0 {
 		if len(b) < frameHeaderSize || len(frames) == maxBatchFrames {
 			return nil, errFrame

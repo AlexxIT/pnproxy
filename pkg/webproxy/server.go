@@ -14,6 +14,7 @@ const (
 	maxPendingSessions = 128
 	maxActiveSessions  = 128
 	maxBackendStreams  = 512
+	maxBufferedBytes   = 128 << 20
 )
 
 // bootstrap retains the session token so creation can be retried.
@@ -23,9 +24,8 @@ type bootstrap struct {
 }
 
 type relaySession struct {
-	session *session
+	session *session // nil until the WebSocket is claimed
 	expires time.Time
-	claimed bool
 }
 
 type server struct {
@@ -36,6 +36,7 @@ type server struct {
 	bootstraps map[string]*bootstrap
 	sessions   map[string]*relaySession
 	streams    chan struct{}
+	budget     bufferBudget
 }
 
 // NewHandler creates a WEB proxy handler for a fixed MTProxy backend.
@@ -44,18 +45,15 @@ func NewHandler(address, secret string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	signer, err := newTokenSigner()
-	if err != nil {
-		return nil, err
-	}
 
 	return &server{
 		address:    address,
 		secret:     key,
-		signer:     signer,
+		signer:     newTokenSigner(),
 		bootstraps: make(map[string]*bootstrap),
 		sessions:   make(map[string]*relaySession),
 		streams:    make(chan struct{}, maxBackendStreams),
+		budget:     bufferBudget{limit: maxBufferedBytes},
 	}, nil
 }
 
@@ -79,9 +77,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// prune removes expired bootstrap tokens and unclaimed sessions.
+// prune removes expired entries and returns the pending and active session counts.
 // The caller must hold s.mu.
-func (s *server) prune(now time.Time) {
+func (s *server) prune(now time.Time) (pending, active int) {
 	for token, b := range s.bootstraps {
 		if !now.Before(b.expires) {
 			delete(s.bootstraps, token)
@@ -89,11 +87,17 @@ func (s *server) prune(now time.Time) {
 	}
 
 	for token, entry := range s.sessions {
-		if !entry.claimed && !now.Before(entry.expires) {
-			entry.session.close()
+		switch {
+		case entry.session != nil:
+			active++
+		case !now.Before(entry.expires):
 			delete(s.sessions, token)
+		default:
+			pending++
 		}
 	}
+
+	return pending, active
 }
 
 func (s *server) bridge(w http.ResponseWriter, r *http.Request) {
@@ -116,15 +120,10 @@ func (s *server) bridge(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	token, err := s.signer.issue(tokenBootstrap)
-	if err == nil {
-		s.bootstraps[token] = &bootstrap{expires: time.Now().Add(bootstrapTTL)}
-	}
+	token := s.signer.issue(tokenBootstrap)
+	s.bootstraps[token] = &bootstrap{expires: time.Now().Add(bootstrapTTL)}
 	s.mu.Unlock()
-	if err != nil {
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
+
 	serveBridge(w, token)
 }
 
@@ -157,46 +156,34 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.prune(time.Now())
+	pending, _ := s.prune(time.Now())
 	b := s.bootstraps[token]
 	if b == nil {
+		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
 
 	// Reuse the token when the client retries session creation.
 	if b.token == "" {
-		pending := 0
-		for _, entry := range s.sessions {
-			if !entry.claimed {
-				pending++
-			}
-		}
 		if pending >= maxPendingSessions {
+			s.mu.Unlock()
 			unavailable(w)
 			return
 		}
-		t, err := s.signer.issue(tokenSession)
-		if err != nil {
-			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-			return
-		}
-		b.token = t
-		relay := newSession(s.address)
-		relay.slots = s.streams
-		s.sessions[t] = &relaySession{
-			session: relay,
-			expires: time.Now().Add(bootstrapTTL),
-		}
+		b.token = s.signer.issue(tokenSession)
+		s.sessions[b.token] = &relaySession{expires: time.Now().Add(bootstrapTTL)}
 	}
 
-	if s.sessions[b.token] == nil {
+	token = b.token
+	entry := s.sessions[token]
+	s.mu.Unlock()
+	if entry == nil {
 		http.NotFound(w, r)
 		return
 	}
 
-	w.Header().Set("X-Session-Token", b.token)
+	w.Header().Set("X-Session-Token", token)
 	w.Header().Set("X-Down-Cursor", "0")
 	w.Header().Set("X-Carrier-Mode", "websocket")
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -214,7 +201,7 @@ func (s *server) remove(w http.ResponseWriter, r *http.Request) {
 	entry := s.sessions[token]
 	delete(s.sessions, token)
 	s.mu.Unlock()
-	if entry != nil {
+	if entry != nil && entry.session != nil {
 		entry.session.close()
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -228,25 +215,21 @@ func (s *server) websocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	s.prune(time.Now())
+	_, active := s.prune(time.Now())
 	entry := s.sessions[token]
-	if entry == nil || entry.claimed {
+	if entry == nil || entry.session != nil {
 		s.mu.Unlock()
 		http.NotFound(w, r)
 		return
-	}
-	active := 0
-	for _, other := range s.sessions {
-		if other.claimed {
-			active++
-		}
 	}
 	if active >= maxActiveSessions {
 		s.mu.Unlock()
 		unavailable(w)
 		return
 	}
-	entry.claimed = true
+	entry.session = newSession(s.address)
+	entry.session.slots = s.streams
+	entry.session.budget = &s.budget
 	s.mu.Unlock()
 
 	defer func() {

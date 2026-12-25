@@ -1,6 +1,7 @@
 package webproxy
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -21,10 +22,10 @@ type stream struct {
 	id         uint32
 	conn       net.Conn
 	mu         sync.Mutex
-	ready      *sync.Cond
+	ready      sync.Cond
 	sendCredit uint32
-	recvCredit uint32
 	closed     bool
+	readBuf    []byte // owned by the single reader
 }
 
 func newStream(id uint32, conn net.Conn) *stream {
@@ -32,9 +33,8 @@ func newStream(id uint32, conn net.Conn) *stream {
 		id:         id,
 		conn:       conn,
 		sendCredit: initialWindow,
-		recvCredit: initialWindow,
 	}
-	s.ready = sync.NewCond(&s.mu)
+	s.ready.L = &s.mu
 	return s
 }
 
@@ -62,34 +62,25 @@ func (s *stream) grant(delta uint32) error {
 // Calls must be serialized by the stream's writer.
 func (s *stream) write(p []byte) (frame, error) {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
 		return frame{}, net.ErrClosed
 	}
-
-	if len(p) == 0 || len(p) > int(s.recvCredit) {
-		s.mu.Unlock()
+	if len(p) == 0 {
 		return frame{}, errWindow
 	}
-	s.recvCredit -= uint32(len(p))
-	s.mu.Unlock()
 
 	_ = s.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	n, err := s.conn.Write(p)
 	_ = s.conn.SetWriteDeadline(time.Time{})
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
-		s.close()
 		return frame{}, err
 	}
 
-	if n != len(p) {
-		s.close()
-		return frame{}, io.ErrShortWrite
-	}
-
-	s.mu.Lock()
-	s.recvCredit += uint32(n)
-	s.mu.Unlock()
 	return frame{typ: frameWindow, streamID: s.id, payload: binary.BigEndian.AppendUint32(nil, uint32(n))}, nil
 }
 
@@ -109,13 +100,22 @@ func (s *stream) read() (frame, error) {
 	size := min(s.sendCredit, uint32(streamChunk))
 	s.mu.Unlock()
 
-	p := make([]byte, size)
-	n, err := s.conn.Read(p)
+	if cap(s.readBuf) < int(size) {
+		s.readBuf = make([]byte, size)
+	}
+	n, err := s.conn.Read(s.readBuf[:size])
 	s.mu.Lock()
 	s.sendCredit -= uint32(n)
 	s.mu.Unlock()
 	if n != 0 {
-		return frame{typ: frameData, streamID: s.id, payload: p[:n]}, err
+		p := s.readBuf[:n]
+		// Transfer large reads; copy small reads to reuse the buffer.
+		if n >= cap(s.readBuf)/2 {
+			s.readBuf = nil
+		} else {
+			p = bytes.Clone(p)
+		}
+		return frame{typ: frameData, streamID: s.id, payload: p}, err
 	}
 
 	return frame{}, err

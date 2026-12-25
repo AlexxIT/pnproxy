@@ -104,6 +104,14 @@ func TestServerWebSocket(t *testing.T) {
 		t.Fatal("bootstrap retry is not idempotent")
 	}
 
+	s.mu.Lock()
+	entry := s.sessions[token]
+	pending := entry != nil && entry.session == nil
+	s.mu.Unlock()
+	if !pending {
+		t.Fatal("allocated relay before WebSocket claim")
+	}
+
 	protocol := "tproxy-v1." + token
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second, Subprotocols: []string{protocol}}
 	conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws", nil)
@@ -112,6 +120,21 @@ func TestServerWebSocket(t *testing.T) {
 	}
 
 	defer conn.Close()
+	if create() != token {
+		t.Fatal("active session retry changed token")
+	}
+	if duplicate, response, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/ws", nil); err == nil {
+		duplicate.Close()
+		t.Fatal("claimed session accepted a second WebSocket")
+	} else {
+		if response != nil {
+			defer response.Body.Close()
+		}
+		if response == nil || response.StatusCode != http.StatusNotFound {
+			t.Fatalf("unexpected duplicate claim response: %v %v", response, err)
+		}
+	}
+
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -158,5 +181,56 @@ func TestServerWebSocket(t *testing.T) {
 
 	if !bytes.Equal(echoed, payload) {
 		t.Fatalf("echo: %q", echoed)
+	}
+}
+
+func TestServerPrune(t *testing.T) {
+	now := time.Now()
+	claimed := newSession("")
+	defer claimed.close()
+
+	s := &server{
+		bootstraps: map[string]*bootstrap{
+			"expired": {expires: now},
+			"pending": {expires: now.Add(time.Minute)},
+		},
+		sessions: map[string]*relaySession{
+			"expired": {expires: now},
+			"pending": {expires: now.Add(time.Minute)},
+			"active":  {session: claimed, expires: now},
+		},
+	}
+
+	pending, active := s.prune(now)
+	if pending != 1 || active != 1 {
+		t.Fatalf("pending=%d active=%d", pending, active)
+	}
+	if len(s.bootstraps) != 1 || s.bootstraps["pending"] == nil {
+		t.Fatal("invalid bootstraps after pruning")
+	}
+	if len(s.sessions) != 2 || s.sessions["pending"] == nil || s.sessions["active"] == nil {
+		t.Fatal("invalid sessions after pruning")
+	}
+	if claimed.ctx.Err() != nil {
+		t.Fatal("active session closed after TTL")
+	}
+}
+
+func TestServerRemovePending(t *testing.T) {
+	s := &server{
+		signer:   newTokenSigner(),
+		sessions: make(map[string]*relaySession),
+	}
+	token := s.signer.issue(tokenSession)
+	s.sessions[token] = &relaySession{expires: time.Now().Add(time.Minute)}
+
+	req := httptest.NewRequest(http.MethodDelete, "/api/v1/session", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	for range 2 {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusNoContent || len(s.sessions) != 0 {
+			t.Fatal("pending session removal failed", w.Code)
+		}
 	}
 }

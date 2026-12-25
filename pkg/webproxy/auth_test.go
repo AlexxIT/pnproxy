@@ -21,14 +21,8 @@ func TestBridgeCapability(t *testing.T) {
 }
 
 func TestTokenSigner(t *testing.T) {
-	s, err := newTokenSigner()
-	if err != nil {
-		t.Fatal(err)
-	}
-	token, err := s.issue(tokenBootstrap)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newTokenSigner()
+	token := s.issue(tokenBootstrap)
 
 	if !s.valid(tokenBootstrap, token) || s.valid(tokenSession, token) {
 		t.Fatal("invalid token kind validation")
@@ -37,10 +31,7 @@ func TestTokenSigner(t *testing.T) {
 	if s.valid(tokenBootstrap, token+"=") {
 		t.Fatal("accepted noncanonical token")
 	}
-	other, err := newTokenSigner()
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := newTokenSigner()
 
 	if other.valid(tokenBootstrap, token) {
 		t.Fatal("accepted foreign token")

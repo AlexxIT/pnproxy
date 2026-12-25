@@ -19,16 +19,12 @@ var bridgeTemplate = template.Must(template.New("bridge").Parse(bridgeHTML))
 // serveBridge renders the page after the caller authenticates the capability.
 func serveBridge(w http.ResponseWriter, bootstrap string) {
 	var b [24]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
+	rand.Read(b[:])
 
 	nonce := base64.RawStdEncoding.EncodeToString(b[:])
 
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	h.Set("Cache-Control", "no-store")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-DNS-Prefetch-Control", "off")

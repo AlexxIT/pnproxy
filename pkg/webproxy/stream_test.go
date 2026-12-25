@@ -49,3 +49,26 @@ func TestStreamCloseUnblocksReader(t *testing.T) {
 		t.Fatal("reader blocked")
 	}
 }
+
+func TestStreamReadPayloadOwnership(t *testing.T) {
+	a, b := net.Pipe()
+	defer b.Close()
+	s := newStream(1, a)
+	defer s.close()
+
+	go func() {
+		_, _ = b.Write([]byte("abc"))
+		_, _ = b.Write([]byte("xyz"))
+	}()
+	first, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first.payload) != "abc" || string(second.payload) != "xyz" {
+		t.Fatal("read buffer reused while payload was still queued")
+	}
+}

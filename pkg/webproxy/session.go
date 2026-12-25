@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -15,25 +16,58 @@ const (
 	maxCarrierBatch   = 2 << 20
 )
 
-var errSession = errors.New("webproxy: invalid session operation")
+var (
+	errSession = errors.New("webproxy: invalid session operation")
+	errBuffer  = errors.New("webproxy: buffer limit exceeded")
+)
+
+// bufferBudget bounds DATA retained by all sessions of a server.
+type bufferBudget struct {
+	limit int64
+	used  atomic.Int64
+}
+
+func (b *bufferBudget) reserve(n int) bool {
+	if b == nil {
+		return true
+	}
+
+	for used := b.used.Load(); used+int64(n) <= b.limit; used = b.used.Load() {
+		if b.used.CompareAndSwap(used, used+int64(n)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *bufferBudget) release(n int) {
+	if b != nil && n != 0 {
+		b.used.Add(-int64(n))
+	}
+}
 
 // sessionStream tracks a logical stream, including its pending TCP dial.
 type sessionStream struct {
-	stream *stream
-	writes chan []byte
-	done   chan struct{}
-	credit uint32
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stream   *stream
+	writesMu sync.Mutex
+	writes   chan []byte
+	credit   atomic.Int32
 }
 
 type session struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	dial    func(context.Context) (net.Conn, error)
-	mu      sync.Mutex
-	streams map[uint32]*sessionStream
-	used    []uint64
-	output  chan frame
-	slots   chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	dial     func(context.Context) (net.Conn, error)
+	mu       sync.Mutex
+	streams  map[uint32]*sessionStream
+	used     []uint64
+	outputMu sync.RWMutex
+	output   chan frame
+	slots    chan struct{}
+	budget   *bufferBudget
+	frames   []frame
 }
 
 func newSession(address string) *session {
@@ -53,27 +87,65 @@ func newSession(address string) *session {
 func (s *session) close() {
 	s.cancel()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for id, st := range s.streams {
 		s.remove(id, st)
+	}
+	s.mu.Unlock()
+
+	s.outputMu.Lock()
+	defer s.outputMu.Unlock()
+	for {
+		select {
+		case f := <-s.output:
+			s.releaseOutput(f)
+		default:
+			return
+		}
 	}
 }
 
 // remove must be called with the session lock held.
 func (s *session) remove(id uint32, st *sessionStream) {
 	delete(s.streams, id)
-	close(st.done)
+	st.cancel()
 	if st.stream != nil {
 		st.stream.close()
+	}
+
+	// Cancellation unblocks a pending enqueue before we discard the queue.
+	st.writesMu.Lock()
+	defer st.writesMu.Unlock()
+	for {
+		select {
+		case p := <-st.writes:
+			s.budget.release(len(p))
+		default:
+			return
+		}
 	}
 }
 
 func (s *session) emit(f frame) bool {
+	if f.typ == frameData {
+		s.outputMu.RLock()
+		defer s.outputMu.RUnlock()
+		if s.ctx.Err() != nil || !s.budget.reserve(cap(f.payload)) {
+			return false
+		}
+	}
+
 	select {
 	case <-s.ctx.Done():
+		s.releaseOutput(f)
 		return false
 	case s.output <- f:
 		return true
+	}
+}
+
+func (s *session) releaseOutput(f frame) {
+	if f.typ == frameData {
+		s.budget.release(cap(f.payload))
 	}
 }
 
@@ -93,9 +165,17 @@ func (s *session) handleBatch(b []byte) error {
 	if len(b) > maxCarrierBatch {
 		return errFrame
 	}
-	frames, err := parseFrames(b, true)
+	frames, err := parseFramesInto(s.frames[:0], b, true)
 	if err != nil {
+		clear(s.frames[:cap(s.frames)])
 		return err
+	}
+	// The payloads borrow the carrier buffer; do not retain them between batches.
+	defer clear(frames)
+	if cap(frames) <= 256 {
+		s.frames = frames[:0]
+	} else {
+		s.frames = nil
 	}
 
 	for _, f := range frames {
@@ -109,21 +189,45 @@ func (s *session) handleBatch(b []byte) error {
 
 func (s *session) handle(f frame) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
+		s.mu.Unlock()
 		return net.ErrClosed
 	}
 
 	st := s.streams[f.streamID]
+	if f.typ == frameData && st != nil {
+		if len(f.payload) > int(st.credit.Load()) {
+			s.mu.Unlock()
+			return errWindow
+		}
+
+		st.credit.Add(-int32(len(f.payload)))
+		s.mu.Unlock()
+		if err := s.queueWrite(st, f.payload); err != errBuffer {
+			return err
+		}
+
+		// Exhaustion of the shared DATA budget must not kill other streams.
+		s.finish(f.streamID, st)
+		return nil
+	}
+
+	defer s.mu.Unlock()
+	word, bit := int(f.streamID/64), uint64(1)<<(f.streamID%64)
+	used := word < len(s.used) && s.used[word]&bit != 0
+
 	switch f.typ {
 	case frameOpen:
-		if s.used == nil {
-			s.used = make([]uint64, 1<<18)
-		}
-		if s.used[f.streamID/64]&(uint64(1)<<(f.streamID%64)) != 0 {
+		if used {
 			return errSession
 		}
-		s.used[f.streamID/64] |= uint64(1) << (f.streamID % 64)
+		if word >= len(s.used) {
+			size := min(maxStreamID/64+1, max(word+1, 2*len(s.used)))
+			bits := make([]uint64, size)
+			copy(bits, s.used)
+			s.used = bits
+		}
+		s.used[word] |= bit
 		if len(s.streams) >= maxSessionStreams || !s.acquireSlot() {
 			select {
 			case s.output <- frame{typ: frameClose, streamID: f.streamID}:
@@ -133,40 +237,29 @@ func (s *session) handle(f frame) error {
 			}
 		}
 
+		ctx, cancel := context.WithCancel(s.ctx)
 		st = &sessionStream{
+			ctx:    ctx,
+			cancel: cancel,
 			writes: make(chan []byte, maxQueuedFrames),
-			done:   make(chan struct{}),
-			credit: initialWindow,
 		}
+		st.credit.Store(initialWindow)
 		s.streams[f.streamID] = st
 		go s.run(f.streamID, st)
 	case frameData, frameWindow, frameClose:
 		if st == nil {
-			if s.used != nil && s.used[f.streamID/64]&(uint64(1)<<(f.streamID%64)) != 0 {
+			if used {
 				return nil
 			}
 			return errSession
 		}
-		switch f.typ {
-		case frameData:
-			if len(f.payload) > int(st.credit) {
-				return errWindow
-			}
-			// Reserve credit before releasing the lock. The writer needs the
-			// same lock to return credit while the queue is full.
-			st.credit -= uint32(len(f.payload))
-			s.mu.Unlock()
-			err := s.queueWrite(st, f.payload)
-			s.mu.Lock()
-			return err
-		case frameWindow:
+		if f.typ == frameWindow {
 			if st.stream == nil {
 				return errWindow
 			}
 			return st.stream.grant(binary.BigEndian.Uint32(f.payload))
-		case frameClose:
-			s.remove(f.streamID, st)
 		}
+		s.remove(f.streamID, st)
 	default:
 		return errSession
 	}
@@ -180,17 +273,7 @@ func (s *session) run(id uint32, st *sessionStream) {
 		defer func() { <-s.slots }()
 	}
 
-	ctx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-	go func() {
-		select {
-		case <-st.done:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-
-	conn, err := s.dial(ctx)
+	conn, err := s.dial(st.ctx)
 	if err != nil {
 		return
 	}
@@ -210,16 +293,15 @@ func (s *session) run(id uint32, st *sessionStream) {
 		defer s.finish(id, st)
 		for {
 			select {
-			case <-st.done:
+			case <-st.ctx.Done():
 				return
 			case p := <-st.writes:
 				f, err := stream.write(p)
+				s.budget.release(len(p))
 				if err != nil {
 					return
 				}
-				s.mu.Lock()
-				st.credit += uint32(len(p))
-				s.mu.Unlock()
+				st.credit.Add(int32(len(p)))
 				if !s.emit(f) {
 					return
 				}
@@ -240,18 +322,43 @@ func (s *session) run(id uint32, st *sessionStream) {
 
 // queueWrite waits for temporary backend backpressure without holding s.mu.
 func (s *session) queueWrite(st *sessionStream, payload []byte) error {
-	timer := time.NewTimer(30 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-s.ctx.Done():
-		return net.ErrClosed
-	case <-st.done:
+	st.writesMu.Lock()
+	defer st.writesMu.Unlock()
+	if st.ctx.Err() != nil {
+		if s.ctx.Err() != nil {
+			return net.ErrClosed
+		}
 		return nil
-	case st.writes <- append([]byte(nil), payload...):
-		return nil
-	case <-timer.C:
-		return errSession
 	}
+	if !s.budget.reserve(len(payload)) {
+		return errBuffer
+	}
+
+	// Copy DATA before retaining it beyond the carrier batch.
+	p := make([]byte, len(payload))
+	copy(p, payload)
+	select {
+	case <-st.ctx.Done():
+	case st.writes <- p:
+		return nil
+	default:
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-st.ctx.Done():
+		case st.writes <- p:
+			return nil
+		case <-timer.C:
+			s.budget.release(len(p))
+			return errSession
+		}
+	}
+
+	s.budget.release(len(p))
+	if s.ctx.Err() != nil {
+		return net.ErrClosed
+	}
+	return nil
 }
 
 // acquireSlot reserves backend capacity before starting a dial.
