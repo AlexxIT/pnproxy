@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hashicorp/yamux"
-	"github.com/stretchr/testify/require"
 )
 
 func TestReplayConn(t *testing.T) {
@@ -38,17 +37,27 @@ func TestReplayConn(t *testing.T) {
 func TestReplayConnYamuxTimeout(t *testing.T) {
 	a, b := net.Pipe()
 	clientSession, err := yamux.Client(a, nil)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer clientSession.Close()
+
 	serverSession, err := yamux.Server(b, nil)
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer serverSession.Close()
 
 	clientStream, err := clientSession.Open()
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer clientStream.Close()
+
 	serverStream, err := serverSession.Accept()
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer serverStream.Close()
 
 	fixture := httptest.NewTLSServer(nil)
@@ -61,18 +70,37 @@ func TestReplayConnYamuxTimeout(t *testing.T) {
 	_ = server.SetDeadline(time.Now().Add(5 * time.Second))
 	done := make(chan error, 1)
 	go func() { done <- client.Handshake() }()
-	require.NoError(t, server.Handshake())
-	require.NoError(t, <-done)
+	if err := server.Handshake(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 
 	// HTTP hijacking aborts a pending TLS read by setting a deadline in the past.
-	require.NoError(t, server.SetReadDeadline(time.Now().Add(-time.Second)))
+	if err := server.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
 	var buf [1]byte
 	_, err = server.Read(buf[:])
-	require.Error(t, err)
-	require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
+	if err == nil {
+		t.Fatal("expected read error")
+	}
+
+	if err := server.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
 	go func() { _, err := client.Write([]byte("x")); done <- err }()
 	_, err = io.ReadFull(server, buf[:])
-	require.NoError(t, err)
-	require.Equal(t, byte('x'), buf[0])
-	require.NoError(t, <-done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if buf[0] != 'x' {
+		t.Fatalf("got %q, want 'x'", buf[0])
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }

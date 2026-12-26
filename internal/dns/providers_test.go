@@ -5,8 +5,6 @@ import (
 	"net"
 	"net/url"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 func TestProviders(t *testing.T) {
@@ -14,8 +12,12 @@ func TestProviders(t *testing.T) {
 		params := map[string][]string{"provider": {provider}}
 		resolver := &net.Resolver{PreferGo: true, Dial: f(params)}
 		addrs, err := resolver.LookupHost(context.Background(), "dns.google")
-		require.Nil(t, err)
-		require.Len(t, addrs, 4)
+		if err != nil {
+			t.Fatalf("%s: %v", provider, err)
+		}
+		if len(addrs) != 4 {
+			t.Fatalf("%s: got %d addresses, want 4", provider, len(addrs))
+		}
 	}
 
 	for provider := range providers {

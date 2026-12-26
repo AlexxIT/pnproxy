@@ -11,7 +11,6 @@ import (
 
 	"github.com/AlexxIT/pnproxy/internal/sni"
 	"github.com/AlexxIT/pnproxy/internal/tunnel"
-	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/acme"
 )
 
@@ -26,7 +25,9 @@ func TestTunnelServerACME(t *testing.T) {
 	pool := x509.NewCertPool()
 	pool.AddCert(server.Certificate())
 	handler := handleTunnelServer(url.Values{"secret": {"secret"}})
-	require.NotNil(t, handler)
+	if handler == nil {
+		t.Fatal("nil tunnel handler")
+	}
 	sni.Register(name, handler, nil)
 	defer sni.Register(name, nil, nil)
 
@@ -35,8 +36,12 @@ func TestTunnelServerACME(t *testing.T) {
 		_ = a.SetDeadline(time.Now().Add(5 * time.Second))
 		go sni.Handle(b, false, "")
 		conn := tls.Client(a, &tls.Config{ServerName: name, RootCAs: pool, NextProtos: []string{alpn}})
-		require.NoError(t, conn.Handshake())
-		require.Equal(t, alpn, conn.ConnectionState().NegotiatedProtocol)
+		if err := conn.Handshake(); err != nil {
+			t.Fatal(err)
+		}
+		if got := conn.ConnectionState().NegotiatedProtocol; got != alpn {
+			t.Fatalf("got ALPN %q, want %q", got, alpn)
+		}
 		_ = a.Close()
 	}
 }

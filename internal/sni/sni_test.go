@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/hex"
 	"testing"
-
-	"github.com/stretchr/testify/require"
 )
 
 func Test_parseSNI(t *testing.T) {
@@ -36,15 +34,19 @@ func Test_parseSNI(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b, err := hex.DecodeString(tt.args.hello)
-			require.Nil(t, err)
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			clientHello, err := readClientHello(bytes.NewReader(b))
-			if tt.wantSni != "" {
-				require.Nil(t, err)
+			if tt.wantSni != "" && err != nil {
+				t.Fatal(err)
 			}
 
 			gotSni := parseSNI(clientHello)
-			require.Equal(t, gotSni, tt.wantSni)
+			if gotSni != tt.wantSni {
+				t.Fatalf("got %q, want %q", gotSni, tt.wantSni)
+			}
 		})
 	}
 }
