@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 	"github.com/hashicorp/yamux"
 )
 
@@ -45,12 +46,7 @@ func Pass(src net.Conn, name string, hello []byte) error {
 		return err
 	}
 
-	go func() {
-		_, _ = io.Copy(dst, src)
-		_ = dst.Close()
-	}()
-	_, _ = io.Copy(src, dst)
-	_ = src.Close()
+	xnet.Relay(dst, src)
 	return nil
 }
 

@@ -70,15 +70,12 @@ type session struct {
 	frames   []frame
 }
 
-func newSession(address string) *session {
+func newSession(dial func(context.Context) (net.Conn, error)) *session {
 	ctx, cancel := context.WithCancel(context.Background())
-	dialer := net.Dialer{Timeout: 5 * time.Second}
 	return &session{
-		ctx:    ctx,
-		cancel: cancel,
-		dial: func(ctx context.Context) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp", address)
-		},
+		ctx:     ctx,
+		cancel:  cancel,
+		dial:    dial,
 		streams: make(map[uint32]*sessionStream),
 		output:  make(chan frame, maxQueuedFrames),
 	}
