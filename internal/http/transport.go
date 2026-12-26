@@ -74,10 +74,6 @@ var rawHandler = func() http.HandlerFunc {
 	return handleTransport(transport)
 }()
 
-func handleRaw(params url.Values) http.HandlerFunc {
-	return rawHandler
-}
-
 func handleProxy(params url.Values) http.HandlerFunc {
 	if params.Has("proxy") {
 		app.ParseProxyParam(params)

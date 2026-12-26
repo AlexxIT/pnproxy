@@ -37,7 +37,7 @@ func parseAction(raw string) http.HandlerFunc {
 		case "redirect":
 			return handleRedirect(params)
 		case "raw_pass":
-			return handleRaw(params)
+			return rawHandler
 		case "proxy_pass":
 			return handleProxy(params)
 		default:
