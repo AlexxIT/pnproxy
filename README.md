@@ -1387,7 +1387,7 @@ printf 'tg://proxy?server=%s&port=443&secret=ee%s%s\n' YOUR_PUBLIC_IP "$SECRET" 
 openssl s_client -connect YOUR_PUBLIC_IP:443 -servername "$DOMAIN" </dev/null
 ```
 
-**Notes:** Generate the secret before starting pnproxy. Choose a suitable reachable fallback domain, ensure backend secret identical and clocks synchronized. Verify compatibility with your backend image and Telegram client.
+**Notes:** Choose a suitable reachable fallback domain and ensure clocks are synchronized. Verify compatibility with your backend image and Telegram client.
 
 #### Telegram WEB proxy
 
@@ -1416,7 +1416,7 @@ tls:
     proxy_action: raw_pass
 ```
 
-Generate the secret with `openssl rand -hex 16` and configure the backend and client with the matching MTProxy secret. The standard 32-hex-character secret and the `dd` random-padding variant (34 hex characters starting with `dd`) are accepted; Fake TLS `ee` secrets are not.
+The standard 32-hex-character secret and the `dd` random-padding variant (34 hex characters starting with `dd`) are accepted; Fake TLS `ee` secrets are not.
 
 Use a compatible Telegram client configured for WEB proxy with the public HTTPS hostname and matching secret. The client authenticates the bridge using a hostname-bound capability, creates a session and opens an authenticated WebSocket. A normal browser request without the capability returns 404:
 
