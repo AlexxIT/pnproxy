@@ -53,23 +53,17 @@ func TestBackendSlotReleased(t *testing.T) {
 	}
 }
 
-func TestQueueWriteUnblocksOnClose(t *testing.T) {
+func TestQueueWriteAfterClose(t *testing.T) {
 	s := newSession(nil)
 	defer s.close()
 	ctx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
 	st := &sessionStream{ctx: ctx, writes: make(chan []byte, 1)}
-	st.writes <- []byte{1}
-	result := make(chan error, 1)
-	go func() { result <- s.queueWrite(st, []byte{2}) }()
 	cancel()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("writer did not unblock")
+	if err := s.queueWrite(st, []byte{2}); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.writes) != 0 {
+		t.Fatal("queued DATA after close")
 	}
 }
 
@@ -167,7 +161,7 @@ func TestSharedBufferBudget(t *testing.T) {
 	}
 }
 
-func TestBufferBudgetOnBlockedEnqueue(t *testing.T) {
+func TestBufferBudgetOnFullQueue(t *testing.T) {
 	s := newSession(nil)
 	defer s.close()
 	s.budget = &bufferBudget{limit: 2}
@@ -176,34 +170,23 @@ func TestBufferBudgetOnBlockedEnqueue(t *testing.T) {
 	defer cancel()
 	st := &sessionStream{ctx: ctx, cancel: cancel, writes: make(chan []byte, 1)}
 	s.streams[1] = st
+	st.credit.Store(initialWindow)
 	if err := s.queueWrite(st, []byte{1}); err != nil {
 		t.Fatal(err)
 	}
-
-	result := make(chan error, 1)
-	go func() { result <- s.queueWrite(st, []byte{2}) }()
-	deadline := time.After(time.Second)
-	ticker := time.NewTicker(time.Millisecond)
-	defer ticker.Stop()
-	for s.budget.used.Load() != 2 {
-		select {
-		case <-deadline:
-			t.Fatal("enqueue did not reserve budget")
-		case <-ticker.C:
-		}
+	if err := s.handle(frame{typ: frameData, streamID: 1, payload: []byte{2}}); err != nil {
+		t.Fatal(err)
 	}
-
-	s.close()
 	select {
-	case err := <-result:
-		if err != net.ErrClosed {
-			t.Fatal(err)
+	case f := <-s.output:
+		if f.typ != frameClose || f.streamID != 1 {
+			t.Fatal(f)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("enqueue blocked after close")
+		t.Fatal("missing CLOSE on full queue")
 	}
-	if s.budget.used.Load() != 0 {
-		t.Fatal("blocked enqueue leaked budget")
+	if s.ctx.Err() != nil || s.budget.used.Load() != 0 {
+		t.Fatal("session closed or buffer budget leaked")
 	}
 }
 

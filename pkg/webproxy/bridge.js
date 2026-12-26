@@ -5,6 +5,7 @@
     const maxBatch = 2 * 1024 * 1024;
     const maxBuffered = 32 * 1024 * 1024;
     let port, socket, token, started = false, closed = false;
+    let connectTimer;
     const abort = new AbortController();
     const request = (path, method, bearer, body) => fetch(path, {
         method, body, signal: abort.signal, mode: 'same-origin',
@@ -17,6 +18,7 @@
     function close() {
         if (closed) return;
         closed = true;
+        clearTimeout(connectTimer);
         abort.abort();
         if (socket) socket.close();
         if (token) fetch('/api/v1/session', {
@@ -62,7 +64,9 @@
         socket = new WebSocket('wss://' + location.host + '/api/v1/ws', protocol);
         socket.binaryType = 'arraybuffer';
         socket.onopen = () => {
+            if (closed) return;
             if (socket.protocol !== protocol) return close();
+            clearTimeout(connectTimer);
             port.postMessage(welcome);
         };
         socket.onmessage = event => {
@@ -79,6 +83,7 @@
             frames(value);
             if (!started) {
                 started = true;
+                connectTimer = setTimeout(close, 90000);
                 start(value).catch(close);
             } else {
                 if (!socket || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount + value.byteLength > maxBuffered) return close();

@@ -7,7 +7,6 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 const (
@@ -109,7 +108,7 @@ func (s *session) remove(id uint32, st *sessionStream) {
 		st.stream.close()
 	}
 
-	// Cancellation unblocks a pending enqueue before we discard the queue.
+	// Serialize queue cleanup with enqueue.
 	st.writesMu.Lock()
 	defer st.writesMu.Unlock()
 	for {
@@ -123,6 +122,13 @@ func (s *session) remove(id uint32, st *sessionStream) {
 }
 
 func (s *session) emit(f frame) bool {
+	return s.emitContext(s.ctx, f)
+}
+
+func (s *session) emitContext(ctx context.Context, f frame) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if f.typ == frameData {
 		s.outputMu.RLock()
 		defer s.outputMu.RUnlock()
@@ -133,6 +139,9 @@ func (s *session) emit(f frame) bool {
 
 	select {
 	case <-s.ctx.Done():
+		s.releaseOutput(f)
+		return false
+	case <-ctx.Done():
 		s.releaseOutput(f)
 		return false
 	case s.output <- f:
@@ -154,7 +163,13 @@ func (s *session) finish(id uint32, st *sessionStream) {
 	}
 	s.remove(id, st)
 	s.mu.Unlock()
-	s.emit(frame{typ: frameClose, streamID: id})
+	// Never block the carrier reader on a full output queue.
+	select {
+	case <-s.ctx.Done():
+	case s.output <- frame{typ: frameClose, streamID: id}:
+	default:
+		s.cancel()
+	}
 }
 
 // handleBatch is called by the single carrier reader.
@@ -299,7 +314,7 @@ func (s *session) run(id uint32, st *sessionStream) {
 					return
 				}
 				st.credit.Add(int32(len(p)))
-				if !s.emit(f) {
+				if !s.emitContext(st.ctx, f) {
 					return
 				}
 			}
@@ -308,7 +323,7 @@ func (s *session) run(id uint32, st *sessionStream) {
 
 	for {
 		f, err := stream.read()
-		if len(f.payload) != 0 && !s.emit(f) {
+		if len(f.payload) != 0 && !s.emitContext(st.ctx, f) {
 			return
 		}
 		if err != nil {
@@ -317,7 +332,7 @@ func (s *session) run(id uint32, st *sessionStream) {
 	}
 }
 
-// queueWrite waits for temporary backend backpressure without holding s.mu.
+// queueWrite rejects excess DATA without blocking the carrier reader.
 func (s *session) queueWrite(st *sessionStream, payload []byte) error {
 	st.writesMu.Lock()
 	defer st.writesMu.Unlock()
@@ -339,16 +354,8 @@ func (s *session) queueWrite(st *sessionStream, payload []byte) error {
 	case st.writes <- p:
 		return nil
 	default:
-		timer := time.NewTimer(30 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-st.ctx.Done():
-		case st.writes <- p:
-			return nil
-		case <-timer.C:
-			s.budget.release(len(p))
-			return errSession
-		}
+		s.budget.release(len(p))
+		return errBuffer
 	}
 
 	s.budget.release(len(p))

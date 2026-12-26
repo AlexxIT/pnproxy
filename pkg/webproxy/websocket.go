@@ -2,6 +2,7 @@ package webproxy
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"time"
 
@@ -29,6 +30,8 @@ func serveWebSocket(w http.ResponseWriter, r *http.Request, s *session, protocol
 		return
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(s.ctx, func() { _ = conn.Close() })
+	defer stop()
 	conn.SetReadLimit(maxCarrierBatch)
 	refresh := func() error { return conn.SetReadDeadline(time.Now().Add(carrierReadTimeout)) }
 	if err := refresh(); err != nil {
