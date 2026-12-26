@@ -32,3 +32,37 @@ func TestLookupDomain(t *testing.T) {
 		})
 	}
 }
+
+func TestFindRule(t *testing.T) {
+	previous := static
+	static = map[string]string{"example.com": "group"}
+	defer func() { static = previous }()
+
+	rules := map[string]string{
+		"exact.example.com": "exact",
+		"group":             "group handler",
+		"default":           "named default",
+	}
+	lookup := func(name string) (string, bool) {
+		handler, ok := rules[name]
+		return handler, ok
+	}
+
+	tests := []struct {
+		host string
+		want string
+		rule string
+	}{
+		{"exact.example.com", "exact", "exact.example.com"},
+		{"other.example.com", "group handler", "group"},
+		{"unknown.net", "fallback", "default"},
+		{"default", "named default", "default"},
+	}
+
+	for _, tt := range tests {
+		handler, rule := FindRule(tt.host, "fallback", lookup)
+		if handler != tt.want || rule != tt.rule {
+			t.Fatalf("%s: got %q, %q, want %q, %q", tt.host, handler, rule, tt.want, tt.rule)
+		}
+	}
+}

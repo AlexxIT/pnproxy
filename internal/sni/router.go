@@ -83,16 +83,10 @@ var handlers = map[string]handlerRule{}
 var defaultHandler handlerRule
 
 func findHandler(host string, isProxy bool) (HandlerFunc, string) {
-	if handler := handlers[host].handler(isProxy); handler != nil {
-		return handler, host
-	}
-
-	rule := hosts.Resolve(host)
-	if handler := handlers[rule].handler(isProxy); handler != nil {
-		return handler, rule
-	}
-
-	return defaultHandler.handler(isProxy), "default"
+	return hosts.FindRule(host, defaultHandler.handler(isProxy), func(name string) (HandlerFunc, bool) {
+		handler := handlers[name].handler(isProxy)
+		return handler, handler != nil
+	})
 }
 
 // Register adds handlers for a domain or hosts rule.

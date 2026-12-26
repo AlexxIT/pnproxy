@@ -17,3 +17,17 @@ func lookupDomain[T any](items map[string]T, host string) (T, bool) {
 	var zero T
 	return zero, false
 }
+
+// FindRule tries the host itself, its hosts rule, then the default handler.
+func FindRule[T any](host string, fallback T, lookup func(string) (T, bool)) (T, string) {
+	if handler, ok := lookup(host); ok {
+		return handler, host
+	}
+
+	rule := Resolve(host)
+	if handler, ok := lookup(rule); ok {
+		return handler, rule
+	}
+
+	return fallback, "default"
+}
