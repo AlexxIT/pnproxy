@@ -53,6 +53,8 @@ func parseAction(raw any) handlerFunc {
 				return handleHTTPPass(params)
 			case "https_proxy":
 				return handleHTTPSProxy(params)
+			case "trojan_proxy":
+				return handleTrojanProxy(params)
 			case "tunnel_server":
 				return handleTunnelServer(params)
 			case "tunnel_raw_pass":

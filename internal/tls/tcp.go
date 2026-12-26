@@ -13,7 +13,28 @@ import (
 )
 
 func handleTCP(params url.Values) handlerFunc {
-	if serverTLSConfig == nil || params.Get("host") == "" || params.Get("port") == "" {
+	if params.Get("host") == "" || params.Get("port") == "" {
+		return nil
+	}
+
+	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
+	dialer := app.NewDialer(app.ParseTimeout(params.Get("connect_timeout"), 5*time.Second))
+
+	return handleTCPStream(func(conn net.Conn) error {
+		dst, err := dialer.Dial("tcp", address)
+		if err != nil {
+			return err
+		}
+		defer dst.Close()
+
+		xnet.Relay(dst, conn)
+		return nil
+	})
+}
+
+// handleTCPStream terminates TLS for non-HTTP protocols, including ACME.
+func handleTCPStream(handler func(net.Conn) error) handlerFunc {
+	if serverTLSConfig == nil {
 		return nil
 	}
 
@@ -31,9 +52,6 @@ func handleTCP(params url.Values) handlerFunc {
 		return nil, nil
 	}
 
-	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
-	dialer := app.NewDialer(app.ParseTimeout(params.Get("connect_timeout"), 5*time.Second))
-
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)
 		if err != nil {
@@ -46,13 +64,9 @@ func handleTCP(params url.Values) handlerFunc {
 			return nil
 		}
 
-		dst, err := dialer.Dial("tcp", address)
-		if err != nil {
+		if err = handler(conn); err != nil {
 			return errors.Join(errTLSConsumed, err)
 		}
-		defer dst.Close()
-
-		xnet.Relay(dst, conn)
 		return nil
 	}
 }
