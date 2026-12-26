@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/url"
@@ -17,8 +18,18 @@ func handleTCP(params url.Values) handlerFunc {
 	}
 
 	config := serverTLSConfig.Clone()
-	config.NextProtos = []string{acme.ALPNProto}
+	config.NextProtos = nil
 	configureCertificateDeadline(config)
+
+	// Only negotiate ALPN for ACME TLS-ALPN-01 validation.
+	challengeConfig := config.Clone()
+	challengeConfig.NextProtos = []string{acme.ALPNProto}
+	config.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		if len(hello.SupportedProtos) == 1 && hello.SupportedProtos[0] == acme.ALPNProto {
+			return challengeConfig, nil
+		}
+		return nil, nil
+	}
 
 	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
 	dialer := app.NewDialer(app.ParseTimeout(params.Get("connect_timeout"), 5*time.Second))
