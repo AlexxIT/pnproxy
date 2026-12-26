@@ -2,6 +2,7 @@ package tlshello
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 	"testing/iotest"
 )
@@ -53,8 +54,44 @@ func TestParseSNIMalformed(t *testing.T) {
 		{0, 0, 0xff, 0xff, 0},
 		{0, 0, 0, 5, 0, 3, 0, 0, 1},
 	} {
-		if got := parseExtensions(data); got != "" {
+		hello := helloWithExtensions(data)
+		if got := ParseSNI(hello); got != "" {
 			t.Fatalf("extensions %x: unexpected SNI %q", data, got)
 		}
+		if got := SNIOffset(hello); got != -1 {
+			t.Fatalf("extensions %x: unexpected offset %d", data, got)
+		}
+	}
+}
+
+func helloWithExtensions(data []byte) []byte {
+	hello := make([]byte, 43)
+	hello[0], hello[5] = 0x16, 1
+	// Empty session ID, cipher suites and compression methods.
+	hello = append(hello, 0, 0, 0, 0)
+	hello = binary.BigEndian.AppendUint16(hello, uint16(len(data)))
+	return append(hello, data...)
+}
+
+func TestSNIOffset(t *testing.T) {
+	ext := []byte{0, 0, 0, 8, 0, 6, 0, 0, 3, 'a', 'b', 'c'}
+	// Include a preceding extension to check absolute offsets.
+	data := append([]byte{0, 10, 0, 1, 0}, ext...)
+	hello := helloWithExtensions(data)
+	if got := ParseSNI(hello); got != "abc" {
+		t.Fatalf("SNI = %q", got)
+	}
+	offset := SNIOffset(hello)
+	if offset != len(hello)-3 || string(hello[offset:]) != "abc" {
+		t.Fatalf("SNI offset = %d", offset)
+	}
+
+	// The offset parser historically accepted a mismatched name-list length.
+	hello[offset-5] = 0xff
+	if got := ParseSNI(hello); got != "" {
+		t.Fatalf("unexpected SNI = %q", got)
+	}
+	if got := SNIOffset(hello); got != offset {
+		t.Fatalf("offset = %d, want %d", got, offset)
 	}
 }
