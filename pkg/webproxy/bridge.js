@@ -5,6 +5,8 @@
     const maxBatch = 2 * 1024 * 1024;
     const maxBuffered = 32 * 1024 * 1024;
     let port, socket, token, started = false, closed = false;
+    let android = false;
+    let connectTimer;
     const abort = new AbortController();
     const request = (path, method, bearer, body) => fetch(path, {
         method, body, signal: abort.signal, mode: 'same-origin',
@@ -17,6 +19,7 @@
     function close() {
         if (closed) return;
         closed = true;
+        clearTimeout(connectTimer);
         abort.abort();
         if (socket) socket.close();
         if (token) fetch('/api/v1/session', {
@@ -24,7 +27,7 @@
             mode: 'same-origin', cache: 'no-store', referrerPolicy: 'no-referrer',
             headers: {Authorization: 'Bearer ' + token}
         }).catch(() => {});
-        if (port) port.postMessage({t: 'close'});
+        if (port) port.postMessage(android ? JSON.stringify({t: 'close'}) : {t: 'close'});
     }
     function frames(value, split) {
         if (!(value instanceof ArrayBuffer) || !value.byteLength || value.byteLength > maxBatch) throw Error('batch');
@@ -62,7 +65,9 @@
         socket = new WebSocket('wss://' + location.host + '/api/v1/ws', protocol);
         socket.binaryType = 'arraybuffer';
         socket.onopen = () => {
+            if (closed) return;
             if (socket.protocol !== protocol) return close();
+            clearTimeout(connectTimer);
             port.postMessage(welcome);
         };
         socket.onmessage = event => {
@@ -73,12 +78,14 @@
     }
     function receive(event) {
         if (closed) return;
-        const value = event.data;
-        if (value && value.t === 'close') return close();
         try {
+            let value = event.data;
+            if (android && typeof value === 'string') value = JSON.parse(value);
+            if (value && value.t === 'close') return close();
             frames(value);
             if (!started) {
                 started = true;
+                connectTimer = setTimeout(close, 90000);
                 start(value).catch(close);
             } else {
                 if (!socket || socket.readyState !== WebSocket.OPEN || socket.bufferedAmount + value.byteLength > maxBuffered) return close();
@@ -87,6 +94,7 @@
         } catch (_) { close(); }
     }
     if (nonce && /^[A-Za-z0-9_-]{43}$/.test(nonce) && window.TelegramWebProxy) {
+        android = true;
         port = window.TelegramWebProxy;
         port.onmessage = receive;
         port.postMessage(JSON.stringify({t: 'tproxy-android-init', v: 1, nonce}));

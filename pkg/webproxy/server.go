@@ -243,6 +243,12 @@ func (s *server) websocket(w http.ResponseWriter, r *http.Request) {
 	entry.session = newSession(s.dial)
 	entry.session.slots = s.streams
 	entry.session.budget = &s.budget
+	for key, b := range s.bootstraps {
+		if b.token == token {
+			delete(s.bootstraps, key)
+			break
+		}
+	}
 	s.mu.Unlock()
 
 	defer func() {
