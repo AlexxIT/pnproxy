@@ -11,24 +11,24 @@ import (
 	"github.com/AlexxIT/pnproxy/internal/app"
 )
 
-func handleHttpGet(params url.Values) func(host string) int {
-	directChecker := Checker{
+func handleHTTPGet(params url.Values) func(host string) int {
+	directChecker := httpChecker{
 		ReadLimit: atoi(params.Get("read_size")),
 		Parallel:  atoi(params.Get("parallel")),
 		Timeout:   app.ParseTimeout(params.Get("timeout"), 5*time.Second),
 	}
 
-	proxyChecker := Checker{
+	proxyChecker := httpChecker{
 		Proxy:   params.Get("proxy"),
 		Timeout: app.ParseTimeout(params.Get("proxy_timeout"), directChecker.Timeout),
 	}
 
-	sniChecker := Checker{
+	sniChecker := httpChecker{
 		SNI:     params.Get("sni"),
 		Timeout: app.ParseTimeout(params.Get("sni_timeout"), directChecker.Timeout),
 	}
 
-	statusChecker := Checker{
+	statusChecker := httpChecker{
 		Proxy:   params.Get("status_proxy"),
 		Timeout: app.ParseTimeout(params.Get("status_timeout"), directChecker.Timeout),
 	}
@@ -46,11 +46,11 @@ func handleHttpGet(params url.Values) func(host string) int {
 	return func(host string) int {
 		rawURL := "https://" + host
 
-		statusCode, size, err := directChecker.Check(rawURL)
+		statusCode, size, err := directChecker.check(rawURL)
 		if statusCode > 0 {
 			// Check if proxy status code better than direct status.
 			if statusChecker.Proxy != "" && statusCodes[statusCode] {
-				proxyCode, _, _ := statusChecker.Check(rawURL)
+				proxyCode, _, _ := statusChecker.check(rawURL)
 				if proxyCode > 0 && !statusCodes[proxyCode] {
 					return ProxyStatusOK
 				}
@@ -69,7 +69,7 @@ func handleHttpGet(params url.Values) func(host string) int {
 
 		if size == 0 && sniChecker.SNI != "" {
 			// One second will be enought.
-			_, size, err = sniChecker.Check(rawURL)
+			_, size, err = sniChecker.check(rawURL)
 			// Some sites can close connection before TLS handshake (it is good).
 			if size > 0 || errors.Is(err, io.EOF) {
 				return DirectSNIBlocked
@@ -77,7 +77,7 @@ func handleHttpGet(params url.Values) func(host string) int {
 		}
 
 		if size <= 0 && proxyChecker.Proxy != "" {
-			statusCode, _, _ = proxyChecker.Check(rawURL)
+			statusCode, _, _ = proxyChecker.check(rawURL)
 			if statusCode > 0 {
 				return ProxyOK
 			} else {

@@ -25,7 +25,7 @@ func Init() {
 		case "domain", "subdomain", "address":
 			log.Warn().Msgf("[hosts] unsupported action: %s", fields[0])
 		case "http_get":
-			httpGet = &HostChecker{Handler: handleHttpGet(params)}
+			httpGet = &hostCache{handler: handleHTTPGet(params)}
 		default:
 			for _, host := range fields {
 				host = strings.ToLower(host)
@@ -53,7 +53,7 @@ func Resolve(host string) string {
 
 	// Check dynamic host status.
 	if httpGet != nil {
-		name := statusName(httpGet.CheckHost(host))
+		name := statusName(httpGet.checkHost(host))
 		log.Trace().Msgf("[hosts] http_get host=%s status=%s", host, name)
 		return name
 	}
@@ -62,7 +62,7 @@ func Resolve(host string) string {
 }
 
 var static = map[string]string{}
-var httpGet *HostChecker
+var httpGet *hostCache
 
 func Hosts() any {
 	return httpGet

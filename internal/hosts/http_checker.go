@@ -14,7 +14,7 @@ import (
 	"github.com/AlexxIT/pnproxy/internal/app"
 )
 
-type Checker struct {
+type httpChecker struct {
 	ReadLimit int
 	Parallel  int
 	Proxy     string
@@ -22,20 +22,12 @@ type Checker struct {
 	Timeout   time.Duration
 }
 
-//type CheckResponse struct {
-//	StatusCode    int
-//	ContentLength int64
-//	ReadBytes     int64
-//	Close         bool
-//	ElapsedTime   time.Duration
-//}
-
-func (c *Checker) Check(rawURL string) (int, int, error) {
+func (c *httpChecker) check(rawURL string) (int, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout)
 	defer cancel()
 
 	if c.Parallel <= 1 {
-		return c.CheckContext(ctx, rawURL)
+		return c.checkContext(ctx, rawURL)
 	}
 
 	type result struct {
@@ -47,7 +39,7 @@ func (c *Checker) Check(rawURL string) (int, int, error) {
 
 	for range c.Parallel {
 		go func() {
-			status, size, err := c.CheckContext(ctx, rawURL)
+			status, size, err := c.checkContext(ctx, rawURL)
 			results <- result{status, size, err}
 		}()
 	}
@@ -67,9 +59,9 @@ func (c *Checker) Check(rawURL string) (int, int, error) {
 	return maxResult.status, maxResult.size, maxResult.err
 }
 
-func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, error) {
+func (c *httpChecker) checkContext(ctx context.Context, rawURL string) (int, int, error) {
 	var readBytes atomic.Int64
-	var conn *countingConn
+	var connected atomic.Bool
 
 	dialer := app.NewDialer(5 * time.Second)
 	transport := &http.Transport{
@@ -79,8 +71,8 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 			if err != nil {
 				return nil, err
 			}
-			conn = &countingConn{Conn: rawConn, readBytes: &readBytes}
-			return conn, nil
+			connected.Store(true)
+			return &countingConn{Conn: rawConn, readBytes: &readBytes}, nil
 		},
 		DisableCompression:  true, // increase body size
 		TLSHandshakeTimeout: time.Second,
@@ -179,7 +171,7 @@ func (c *Checker) CheckContext(ctx context.Context, rawURL string) (int, int, er
 		}
 	}
 
-	if conn == nil {
+	if !connected.Load() {
 		return 0, -1, err
 	}
 

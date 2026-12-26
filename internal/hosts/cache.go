@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-type HostChecker struct {
+type hostCache struct {
 	// cache key is domain
 	cache   map[string]*hostItem
 	cacheMu sync.Mutex
-	Handler func(host string) int
+	handler func(host string) int
 }
 
-func (h *HostChecker) MarshalJSON() ([]byte, error) {
+func (h *hostCache) MarshalJSON() ([]byte, error) {
 	h.cacheMu.Lock()
 	cache := maps.Clone(h.cache)
 	h.cacheMu.Unlock()
@@ -24,7 +24,7 @@ func (h *HostChecker) MarshalJSON() ([]byte, error) {
 	return json.Marshal(cache)
 }
 
-func (h *HostChecker) CheckHost(host string) int {
+func (h *hostCache) checkHost(host string) int {
 	item := h.getItem(host)
 	item.mu.Lock()
 	defer item.mu.Unlock()
@@ -35,13 +35,13 @@ func (h *HostChecker) CheckHost(host string) int {
 	}
 
 	item.deadline = now.Add(time.Hour)
-	status := h.Handler(host)
+	status := h.handler(host)
 	item.status.Store(int64(status))
 
 	return status
 }
 
-func (h *HostChecker) getItem(host string) *hostItem {
+func (h *hostCache) getItem(host string) *hostItem {
 	h.cacheMu.Lock()
 	defer h.cacheMu.Unlock()
 
