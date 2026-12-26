@@ -8,7 +8,7 @@
 - HTTP and SOCKS5 upstream proxies, with independent policies for direct and explicit proxy clients.
 - Optional HTTPS availability checks and ordered TLS fallback actions.
 - TLS termination using ACME certificates, HTTP reverse proxying and plaintext TCP forwarding.
-- HTTP forward proxy, authenticated HTTPS forward proxy and Telegram MTProxy (Fake TLS).
+- HTTP forward proxy, authenticated HTTPS forward proxy and Telegram MTProxy (Fake TLS and WEB proxy).
 - Diagnostic HTTP API, logging and local proxy-loop detection.
 
 ## Contents
@@ -276,6 +276,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 | `tunnel_server` | `secret`, ACME | none |
 | `tunnel_raw_pass` | `name` | none |
 | `mtproxy_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
+| `webproxy_pass` | `host`, `port`, `secret` (32 hex characters or 34 starting with dd), ACME | `connect_timeout` |
 
 - `reject`: closes the connection without forwarding or trying subsequent actions.
 - `raw_pass` / `bye_pass`: raw TLS; optional backend address override changes only the TCP destination, not the ClientHello or certificate.
@@ -286,10 +287,11 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 - `tunnel_raw_pass`: forwards the original TLS stream to a named tunnel.
 - `tunnel_server`: accepts authenticated reverse tunnels over TLS + Yamux; see [Tunnel](#tunnel).
 - `mtproxy_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
+- `webproxy_pass`: terminates HTTPS, serves the authenticated Telegram WEB proxy bridge and multiplexes WebSocket streams to a fixed MTProxy backend. Requires a compatible Telegram client and ACME; no separate HTTP listener or reverse proxy is needed. See [Telegram WEB proxy](#18-telegram-web-proxy).
 
 | Timeout | Default | Scope |
 | --- | --- | --- |
-| `connect_timeout` | 5s | TCP dial for raw/bye/tcp/MTProxy; HTTP CONNECT negotiation or SOCKS5 dial for TLS proxy_pass |
+| `connect_timeout` | 5s | TCP dial for raw/bye/tcp/MTProxy/WEB proxy; HTTP CONNECT negotiation or SOCKS5 dial for TLS proxy_pass |
 | `proxy_connect_timeout` | 5s | TCP dial to the upstream proxy (TLS proxy_pass only) |
 | `response_timeout` | 0 | raw/bye/proxy: sending ClientHello and waiting for first upstream response bytes |
 
@@ -396,6 +398,7 @@ Each numbered YAML example is an independent `pnproxy.yaml`, unless explicitly m
 - [15. Telegram Fake TLS with MTProxy backend](#15-telegram-fake-tls-with-mtproxy-backend)
 - [16. Multiple services on one public TLS port](#16-multiple-services-on-one-public-tls-port)
 - [17. Monitoring and diagnostics](#17-monitoring-and-diagnostics)
+- [18. Telegram WEB proxy](#18-telegram-web-proxy)
 
 ### 1. Plain DNS, DoT and DoH
 
@@ -1062,6 +1065,43 @@ curl -s http://127.0.0.1:8081/api/stack
 
 **Expected / prerequisites:** No external listeners needed. API is unauthenticated and can issue requests to destinations reachable by the server; do not expose publicly.
 
+### 18. Telegram WEB proxy
+
+Serve the Telegram WEB proxy bridge directly on the shared TLS listener and relay WebSocket streams to an ordinary MTProxy backend.
+
+```mermaid
+flowchart LR
+  C[Compatible Telegram client] -->|HTTPS / WebSocket| P[pnproxy 443]
+  P -->|TCP| M[MTProxy 8888]
+  M --> T[Telegram]
+  P -.-> A[ACME CA]
+```
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    cache: /config/acme
+    hosts:
+      - proxy.your-domain.example
+  rules:
+    - name: proxy.your-domain.example
+      listen_action: webproxy_pass host 127.0.0.1 port 8888 secret REPLACE_WITH_32_HEX_CHARACTERS
+  default:
+    listen_action: reject
+    proxy_action: raw_pass
+```
+
+Generate the secret with `openssl rand -hex 16` and configure the backend and client with the matching MTProxy secret. The standard 32-hex-character secret and the `dd` random-padding variant (34 hex characters starting with `dd`) are accepted; Fake TLS `ee` secrets are not.
+
+Use a compatible Telegram client configured for WEB proxy with the public HTTPS hostname and matching secret. The client authenticates the bridge using a hostname-bound capability, creates a session and opens an authenticated WebSocket. A normal browser request without the capability returns 404:
+
+```sh
+curl -i https://proxy.YOUR_REAL_DOMAIN/
+```
+
+**Expected / prerequisites:** Use a real public DNS name, reachable TCP 443, a persistent ACME cache and an ordinary MTProxy backend. Test actual connectivity using the compatible client. This is not a general-purpose HTTP forward proxy. The former top-level `webproxy` configuration is no longer used; migrate to the TLS action above. No additional port needs to be published for the bridge.
+
 ## Deployment tips
 
 ### Router DNS configuration
@@ -1181,6 +1221,7 @@ IPvlan L2 shares the parent interface’s MAC address. The container cannot comm
 | TLS relay | Pass-through preserves origin encryption. No application-level retry or guaranteed TCP half-close support. Fallback is limited to returned early errors. |
 | ByeDPI | Linux/Windows implementations only; socket privileges, kernel/network support and actual effectiveness vary. |
 | Fake TLS | Requires an actual compatible MTProxy backend with the same 16-byte secret; synchronized clocks. Invalid pre-handshake auth can fall back; later errors stop. |
+| WEB proxy | Requires a compatible Telegram client and fixed MTProxy backend. Hostname-bound bridge authentication and session tokens are required. TLS termination uses HTTP/1.1 and WebSocket; not a general-purpose proxy. |
 | ACME | Cache and hosts are required; email is optional; real reachable TCP 443 and certificate authority needed. HTTP termination uses HTTP/1.1. |
 | Authentication | Only https_proxy offers built-in proxy Basic auth when username is configured. Plain HTTP proxy and diagnostics have none. |
 | Local loop guard | Guarded dials compare resolved address, protocol and registered local listener port. Cannot prevent all external or NAT loops. |
