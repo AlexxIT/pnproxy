@@ -1,21 +1,15 @@
 package tls
 
 import (
-	"crypto/tls"
 	"errors"
 	"net"
 	"net/url"
 	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
-	"github.com/AlexxIT/pnproxy/pkg"
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 	"golang.org/x/crypto/acme"
 )
-
-var serverTLSConfig *tls.Config
-
-// errTLSConsumed prevents fallback after the TLS handshake has started.
-var errTLSConsumed = errors.New("TLS connection already consumed")
 
 func handleTCP(params url.Values) handlerFunc {
 	if serverTLSConfig == nil || params.Get("host") == "" || params.Get("port") == "" {
@@ -27,7 +21,7 @@ func handleTCP(params url.Values) handlerFunc {
 	configureCertificateDeadline(config)
 
 	address := net.JoinHostPort(params.Get("host"), params.Get("port"))
-	dialer := app.NewDialer(pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second))
+	dialer := app.NewDialer(app.ParseTimeout(params.Get("connect_timeout"), 5*time.Second))
 
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)
@@ -47,7 +41,7 @@ func handleTCP(params url.Values) handlerFunc {
 		}
 		defer dst.Close()
 
-		ioCopy(dst, conn)
+		xnet.Relay(dst, conn)
 		return nil
 	}
 }

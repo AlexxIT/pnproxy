@@ -2,9 +2,7 @@ package app
 
 import (
 	"flag"
-	"net/url"
 	"runtime/debug"
-	"strings"
 
 	"github.com/rs/zerolog/log"
 )
@@ -28,17 +26,6 @@ func Init() {
 	Info["config_path"] = configPath
 
 	log.Info().Str("version", Version).Msg("pnproxy")
-}
-
-func ParseAction(raw string) (fields []string, params url.Values) {
-	fields = strings.Fields(raw)
-	params = url.Values{}
-	for i := 1; i+1 < len(fields); i += 2 {
-		k := fields[i]
-		v := fields[i+1]
-		params[k] = append(params[k], v)
-	}
-	return
 }
 
 func initVersion() {

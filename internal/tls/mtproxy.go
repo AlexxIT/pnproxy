@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/app"
-	"github.com/AlexxIT/pnproxy/pkg"
 	"github.com/AlexxIT/pnproxy/pkg/faketls"
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 )
 
 func handleMTProxy(params url.Values) handlerFunc {
@@ -25,7 +25,7 @@ func handleMTProxy(params url.Values) handlerFunc {
 
 	server := faketls.NewServer([16]byte(secret))
 	address := net.JoinHostPort(host, port)
-	connectTimeout := pkg.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)
+	connectTimeout := app.ParseTimeout(params.Get("connect_timeout"), 5*time.Second)
 	dialer := app.NewDialer(connectTimeout)
 
 	return func(src net.Conn, _ string, hello []byte) error {
@@ -47,7 +47,7 @@ func handleMTProxy(params url.Values) handlerFunc {
 		//noinspection GoUnhandledErrorResult
 		defer dst.Close()
 
-		ioCopy(dst, conn)
+		xnet.Relay(dst, conn)
 		return nil
 	}
 }

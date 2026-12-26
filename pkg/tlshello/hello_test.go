@@ -1,4 +1,4 @@
-package sni
+package tlshello
 
 import (
 	"bytes"
@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func Test_parseSNI(t *testing.T) {
+func Test_ParseSNI(t *testing.T) {
 	type args struct {
 		hello string
 	}
@@ -38,12 +38,12 @@ func Test_parseSNI(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			clientHello, err := readClientHello(bytes.NewReader(b))
+			clientHello, err := ReadClientHello(bytes.NewReader(b))
 			if tt.wantSni != "" && err != nil {
 				t.Fatal(err)
 			}
 
-			gotSni := parseSNI(clientHello)
+			gotSni := ParseSNI(clientHello)
 			if gotSni != tt.wantSni {
 				t.Fatalf("got %q, want %q", gotSni, tt.wantSni)
 			}
@@ -51,7 +51,7 @@ func Test_parseSNI(t *testing.T) {
 	}
 }
 
-func Benchmark_parseSNI(b *testing.B) {
+func Benchmark_ParseSNI(b *testing.B) {
 	benchmarks := []struct {
 		name  string
 		hello string
@@ -77,7 +77,7 @@ func Benchmark_parseSNI(b *testing.B) {
 				b.Fatalf("failed to decode client hello hex: %v", err)
 			}
 			for i := 0; i < b.N; i++ {
-				parseSNI(clientHello)
+				ParseSNI(clientHello)
 			}
 		})
 	}

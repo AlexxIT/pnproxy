@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/hosts"
+	"github.com/AlexxIT/pnproxy/pkg/tlshello"
 	"github.com/rs/zerolog/log"
 )
 
@@ -27,7 +28,7 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 
 	_ = src.SetReadDeadline(time.Now().Add(5 * time.Second))
 
-	hello, err := readClientHello(src)
+	hello, err := tlshello.ReadClientHello(src)
 	if err != nil {
 		log.Warn().Err(err).Caller().Send()
 		return
@@ -35,7 +36,7 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 
 	_ = src.SetReadDeadline(time.Time{})
 
-	domain := parseSNI(hello)
+	domain := tlshello.ParseSNI(hello)
 	if domain == "" {
 		domain = fallbackHost
 	}

@@ -3,6 +3,7 @@ package tls
 import (
 	"bytes"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -10,6 +11,11 @@ import (
 
 	"github.com/hashicorp/yamux"
 )
+
+var serverTLSConfig *tls.Config
+
+// errTLSConsumed prevents fallback after the TLS handshake has started.
+var errTLSConsumed = errors.New("TLS connection already consumed")
 
 // replayConn replays the ClientHello consumed by the SNI router.
 type replayConn struct {

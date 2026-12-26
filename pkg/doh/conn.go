@@ -1,4 +1,4 @@
-package dns
+package doh
 
 import (
 	"bytes"
@@ -9,35 +9,22 @@ import (
 	"net"
 	"net/http"
 	"time"
-
-	"github.com/AlexxIT/pnproxy/internal/app"
 )
 
-var dohClient = newDoHClient()
-
-func newDoHClient() *http.Client {
-	dialer := app.NewDialer(30 * time.Second)
-	dialer.KeepAlive = 30 * time.Second
-	dialer.Resolver = &net.Resolver{}
-
-	transport := app.NewTransport()
-	transport.DialContext = dialer.DialContext
-
-	return &http.Client{Transport: transport}
-}
-
-type dohConn struct {
+// Conn adapts DNS-over-HTTPS to the net.Conn and net.PacketConn interfaces.
+type Conn struct {
 	ctx      context.Context
+	client   *http.Client
 	server   string
 	deadline time.Time
 	request  []byte
 }
 
-func newDoHConn(ctx context.Context, server string) *dohConn {
-	return &dohConn{ctx: ctx, server: server}
+func NewConn(ctx context.Context, client *http.Client, server string) *Conn {
+	return &Conn{ctx: ctx, client: client, server: server}
 }
 
-func (d *dohConn) Read(b []byte) (n int, err error) {
+func (d *Conn) Read(b []byte) (n int, err error) {
 	if d.request == nil {
 		return 0, io.EOF
 	}
@@ -52,46 +39,46 @@ func (d *dohConn) Read(b []byte) (n int, err error) {
 	return copy(b, res), nil
 }
 
-func (d *dohConn) Write(b []byte) (n int, err error) {
+func (d *Conn) Write(b []byte) (n int, err error) {
 	d.request = bytes.Clone(b)
 	return len(b), nil
 }
 
-func (d *dohConn) Close() error {
+func (d *Conn) Close() error {
 	return nil
 }
 
-func (d *dohConn) LocalAddr() net.Addr {
+func (d *Conn) LocalAddr() net.Addr {
 	return nil
 }
 
-func (d *dohConn) RemoteAddr() net.Addr {
+func (d *Conn) RemoteAddr() net.Addr {
 	return nil
 }
 
-func (d *dohConn) SetDeadline(t time.Time) error {
+func (d *Conn) SetDeadline(t time.Time) error {
 	d.deadline = t
 	return nil
 }
 
-func (d *dohConn) SetReadDeadline(t time.Time) error {
+func (d *Conn) SetReadDeadline(t time.Time) error {
 	return d.SetDeadline(t)
 }
 
-func (d *dohConn) SetWriteDeadline(t time.Time) error {
+func (d *Conn) SetWriteDeadline(t time.Time) error {
 	return d.SetDeadline(t)
 }
 
-func (d *dohConn) ReadFrom(p []byte) (int, net.Addr, error) {
+func (d *Conn) ReadFrom(p []byte) (int, net.Addr, error) {
 	n, err := d.Read(p)
 	return n, nil, err
 }
 
-func (d *dohConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+func (d *Conn) WriteTo(p []byte, _ net.Addr) (int, error) {
 	return d.Write(p)
 }
 
-func (d *dohConn) query(b []byte) ([]byte, error) {
+func (d *Conn) query(b []byte) ([]byte, error) {
 	deadline := d.deadline
 	if deadline.IsZero() {
 		deadline = time.Now().Add(5 * time.Second)
@@ -109,7 +96,7 @@ func (d *dohConn) query(b []byte) ([]byte, error) {
 	req.Header.Set("Accept", "application/dns-message")
 	req.Header.Set("Content-Type", "application/dns-message")
 
-	res, err := dohClient.Do(req)
+	res, err := d.client.Do(req)
 	if err != nil {
 		return nil, err
 	}

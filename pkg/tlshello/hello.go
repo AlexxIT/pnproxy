@@ -1,4 +1,4 @@
-package sni
+package tlshello
 
 import (
 	"encoding/binary"
@@ -8,7 +8,7 @@ import (
 
 const tlsClientHello = 1
 
-func readClientHello(r io.Reader) ([]byte, error) {
+func ReadClientHello(r io.Reader) ([]byte, error) {
 	var header [5]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return nil, err
@@ -32,7 +32,7 @@ func readClientHello(r io.Reader) ([]byte, error) {
 	return buf, nil
 }
 
-func parseSNI(hello []byte) string {
+func ParseSNI(hello []byte) string {
 	// https://datatracker.ietf.org/doc/html/rfc8446#page-27
 	// byte - content type (0x16 - handshake)
 	// uint16 - version

@@ -1,8 +1,6 @@
 package proxy
 
 import (
-	"bufio"
-	"io"
 	"net"
 	"net/http"
 	"time"
@@ -10,6 +8,7 @@ import (
 	"github.com/AlexxIT/pnproxy/internal/app"
 	ihttp "github.com/AlexxIT/pnproxy/internal/http"
 	"github.com/AlexxIT/pnproxy/internal/sni"
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 	"github.com/rs/zerolog/log"
 )
 
@@ -55,7 +54,7 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if rw.Reader.Buffered() > 0 {
-			src = &bufferedConn{Conn: src, reader: rw.Reader}
+			src = xnet.NewBufferedConn(src, rw.Reader)
 		}
 
 		host, _, _ := net.SplitHostPort(r.Host)
@@ -65,26 +64,4 @@ func Handle(w http.ResponseWriter, r *http.Request) {
 
 		ihttp.Handle(w, r, true)
 	}
-}
-
-type bufferedConn struct {
-	net.Conn
-	reader *bufio.Reader
-}
-
-func (c *bufferedConn) Read(p []byte) (int, error) {
-	if c.reader.Buffered() == 0 {
-		return c.Conn.Read(p)
-	}
-	return c.reader.Read(p)
-}
-
-// WriteTo drains buffered data before copying from the underlying connection.
-func (c *bufferedConn) WriteTo(w io.Writer) (int64, error) {
-	return c.reader.WriteTo(w)
-}
-
-// ReadFrom preserves the underlying connection's fast path for writes.
-func (c *bufferedConn) ReadFrom(r io.Reader) (int64, error) {
-	return io.Copy(c.Conn, r)
 }

@@ -47,22 +47,11 @@ func (h *HostChecker) getItem(host string) *hostItem {
 
 	host, _ = strings.CutPrefix(host, "www.")
 
-	// 1. Check domain
-	if item, ok := h.cache[host]; ok {
+	if item, ok := lookupDomain(h.cache, host); ok {
 		return item
 	}
 
-	// 2. Check all subdomains
-	for i := len(host) - 1; i > 0; i-- {
-		if host[i] == '.' {
-			host2 := host[i+1:]
-			if item, ok := h.cache[host2]; ok {
-				return item
-			}
-		}
-	}
-
-	// 3. Add domain to cache
+	// Add domain to cache
 	item := &hostItem{}
 	if h.cache == nil {
 		h.cache = map[string]*hostItem{host: item}
@@ -70,42 +59,6 @@ func (h *HostChecker) getItem(host string) *hostItem {
 		h.cache[host] = item
 	}
 	return item
-}
-
-const (
-	DirectOK = iota + 1
-	DirectNoBody
-	DirectNoHTTP
-	DirectThrottled
-	DirectSNIBlocked
-	ProxyOK
-	ProxyStatusOK
-	ProxyError
-	DirectError
-)
-
-func statusName(status int) string {
-	switch status {
-	case DirectOK:
-		return "direct_ok"
-	case DirectNoBody:
-		return "direct_no_body"
-	case DirectNoHTTP:
-		return "direct_no_http"
-	case DirectThrottled:
-		return "direct_throttled"
-	case DirectSNIBlocked:
-		return "direct_sni_blocked"
-	case ProxyOK:
-		return "proxy_ok"
-	case ProxyStatusOK:
-		return "proxy_status_ok"
-	case ProxyError:
-		return "proxy_error"
-	case DirectError:
-		return "direct_error"
-	}
-	return ""
 }
 
 type hostItem struct {

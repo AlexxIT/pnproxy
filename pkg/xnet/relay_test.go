@@ -1,22 +1,14 @@
-package tls
+package xnet
 
 import (
 	"bufio"
 	"io"
 	"net"
 	"testing"
+	"time"
 )
 
 type benchmarkWrappedConn struct{ net.Conn }
-
-type benchmarkBufferedConn struct {
-	net.Conn
-	reader *bufio.Reader
-}
-
-func (c *benchmarkBufferedConn) Read(p []byte) (int, error)          { return c.reader.Read(p) }
-func (c *benchmarkBufferedConn) WriteTo(w io.Writer) (int64, error)  { return c.reader.WriteTo(w) }
-func (c *benchmarkBufferedConn) ReadFrom(r io.Reader) (int64, error) { return io.Copy(c.Conn, r) }
 
 func benchmarkTCPPair(b *testing.B) (*net.TCPConn, *net.TCPConn) {
 	b.Helper()
@@ -48,7 +40,7 @@ func BenchmarkTCPRelay(b *testing.B) {
 			case "Wrapped":
 				input = &benchmarkWrappedConn{src}
 			case "Buffered":
-				input = &benchmarkBufferedConn{Conn: src, reader: bufio.NewReader(src)}
+				input = NewBufferedConn(src, bufio.NewReader(src))
 			}
 			done := make(chan error, 1)
 			go func() { _, err := io.Copy(dst, input); dst.CloseWrite(); done <- err }()
@@ -78,5 +70,50 @@ func BenchmarkTCPRelay(b *testing.B) {
 			}
 			b.StopTimer()
 		})
+	}
+}
+
+func TestRelay(t *testing.T) {
+	client, src := net.Pipe()
+	dst, server := net.Pipe()
+	defer client.Close()
+	defer src.Close()
+	defer dst.Close()
+	defer server.Close()
+
+	for _, conn := range []net.Conn{client, src, dst, server} {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	}
+
+	done := make(chan struct{})
+	go func() {
+		Relay(dst, src)
+		close(done)
+	}()
+
+	for _, pair := range [][2]net.Conn{{client, server}, {server, client}} {
+		written := make(chan error, 1)
+		go func() {
+			_, err := pair[0].Write([]byte("hello"))
+			written <- err
+		}()
+		p := make([]byte, len("hello"))
+		if _, err := io.ReadFull(pair[1], p); err != nil || string(p) != "hello" {
+			t.Fatalf("read = %q, err = %v", p, err)
+		}
+		if err := <-written; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_ = client.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not stop after client closed")
+	}
+
+	if _, err := server.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("read error = %v, want EOF", err)
 	}
 }
