@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-// Conn adapts DNS-over-HTTPS to the net.Conn and net.PacketConn interfaces.
+// Conn adapts DNS-over-HTTPS for use by net.Resolver.
+// It implements net.Conn and net.PacketConn for sequential DNS exchanges,
+// not as a general-purpose concurrent network connection. Set deadlines before
+// each exchange. Addresses are unavailable and Close is a no-op.
 type Conn struct {
 	ctx      context.Context
 	client   *http.Client
@@ -20,6 +23,7 @@ type Conn struct {
 	request  []byte
 }
 
+// NewConn creates a resolver adapter using the supplied HTTP client and DoH URL.
 func NewConn(ctx context.Context, client *http.Client, server string) *Conn {
 	return &Conn{ctx: ctx, client: client, server: server}
 }
