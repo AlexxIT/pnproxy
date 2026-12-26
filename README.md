@@ -2,13 +2,27 @@
 
 **pnproxy** (Plug and Proxy) is a lightweight home proxy for managing Internet traffic by domain name.
 
+pnproxy combines functionality found in several popular networking tools and services into a single lightweight application:
+
+- **Squid / 3proxy / Tinyproxy** — HTTP/HTTPS forward proxy and upstream proxy chaining.
+- **AdGuard Home / Pi-hole / dnsmasq** — DNS filtering, rewriting and encrypted DNS upstreams.
+- **SNIProxy / HAProxy / NGINX / Envoy** — SNI routing, TLS passthrough, TLS termination and TCP proxy.
+- **Caddy / Traefik / NGINX Proxy Manager** — HTTP reverse proxy and automatic TLS certificates.
+- **ngrok / Cloudflare Tunnel / frp / Tailscale Funnel** — reverse tunnels and remote access to local services behind NAT.
+- **Keenetic / OpenWrt / MikroTik RouterOS** — selective traffic routing (L4/L7).
+- **tproxy-server** — Telegram WEB Proxy.
+
+## Features
+
 - DNS-based routing for devices on a local network, without installing a proxy client on each device.
 - IPv4 DNS filtering and static answers, with DNS, DNS-over-TLS and DNS-over-HTTPS upstreams.
-- HTTP forwarding, HTTPS redirects and TLS/SNI routing without decrypting the original TLS connection.
-- HTTP and SOCKS5 upstream proxies, with independent policies for direct and explicit proxy clients.
-- Optional HTTPS availability checks and ordered TLS fallback actions.
-- TLS termination using ACME certificates, HTTP reverse proxying and plaintext TCP forwarding.
+- HTTP forwarding, HTTPS redirects, domain-based access control and TLS/SNI routing without decrypting the original TLS connection.
+- Independent domain-based routing policies for DNS-based and explicit proxy clients, with direct connections and HTTP/SOCKS5 upstream proxies.
+- Automatic domain classification based on HTTPS availability, response codes and transfer performance, with ordered TLS fallback actions.
+- TLS termination with automatic on-demand ACME certificates, HTTP reverse proxying and plaintext TCP forwarding.
+- Multiplexed reverse tunnels for publishing local TLS services behind NAT, with end-to-end TLS passthrough.
 - HTTP forward proxy, authenticated HTTPS forward proxy and Telegram MTProxy (Fake TLS and WEB proxy).
+- Multiple services sharing a single TLS port through SNI-based routing.
 - Diagnostic HTTP API, logging and local proxy-loop detection.
 
 ## Contents
@@ -27,34 +41,25 @@
 - Docker: [alexxit/pnproxy](https://hub.docker.com/r/alexxit/pnproxy)
 - Home Assistant add-on: [AlexxIT/hassio-addons](https://github.com/AlexxIT/hassio-addons)
 
-Build from source (Go 1.26 or newer, see [go.mod](go.mod); Docker/CI use Go 1.27):
-
-```sh
-git clone https://github.com/AlexxIT/pnproxy.git
-cd pnproxy
-go build -o pnproxy .
-./pnproxy -config pnproxy.yaml
-```
-
 Binaries are built for Linux, Windows, macOS and FreeBSD. Not every action is available on every platform (notably `bye_pass`). Docker uses `/config/pnproxy.yaml` and a persistent `/config` volume.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  C[LAN or proxy client] -->|UDP DNS| D[DNS listener]
+  C["LAN or proxy client<br/>LAN or local client"] -->|DNS UDP/53| D[DNS listener]
   D --> H[Hosts classifier]
-  D --> R[Upstream resolver]
-  C -->|HTTP| W[HTTP router]
-  C -->|TLS ClientHello| T[SNI router]
-  C -->|HTTP or CONNECT| P[Forward proxy]
+  D -->|DNS 53 / DoT TCP/853 / DoH TCP/443| R["Upstream resolver<br/>Public IP"]
+  C -->|HTTP TCP/80| W[HTTP router]
+  C -->|TLS ClientHello TCP/443| T[SNI router]
+  C -->|HTTP or CONNECT TCP/3128| P[Forward proxy]
   P -->|HTTP| W
   P -->|CONNECT then TLS| T
   W --> H
   T --> H
-  W --> O[Origin or upstream proxy]
+  W --> O["Origin or upstream proxy<br/>Public or private IP"]
   T --> O
-  T --> B[Local service or MTProxy]
+  T --> B["Local service or MTProxy<br/>LAN or loopback IP"]
   A[Diagnostic API] --> W
   A --> T
 ```
@@ -76,14 +81,14 @@ Example: block selected advertising domains, route selected sites through an exi
 
 ```mermaid
 flowchart LR
-  C[Home devices] -->|DNS| D[pnproxy DNS]
+  C["Home devices<br/>192.168.1.100"] -->|DNS UDP/53| D["pnproxy DNS<br/>192.168.1.2"]
   D -.->|Ads: 0.0.0.0| C
   D -.->|Selected A: 192.168.1.2| C
-  D -->|Other names| R[DNS provider]
-  C -->|Selected HTTP and TLS| P[pnproxy HTTP and TLS]
-  P --> U[Upstream HTTP proxy]
-  U --> I[Internet]
-  C -->|Other sites| I
+  D -->|DoH TCP/443| R["DNS provider<br/>Public IP"]
+  C -->|HTTP TCP/80 or TLS TCP/443| P["pnproxy HTTP and TLS<br/>192.168.1.2"]
+  P -->|HTTP CONNECT TCP/18080| U["Upstream HTTP proxy<br/>192.168.1.3"]
+  U -->|TLS TCP/443| I["Internet<br/>Public IP"]
+  C -->|Other sites TCP/80 or 443| I
 ```
 
 Save as `pnproxy.yaml`:
@@ -115,7 +120,7 @@ tls:
 proxy:
   listen: "192.168.1.2:3128"
 api:
-  listen: "127.0.0.1:1984"
+  listen: "127.0.0.1:8081"
 log:
   level: info
 ```
@@ -287,7 +292,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 - `tunnel_raw_pass`: forwards the original TLS stream to a named tunnel.
 - `tunnel_server`: accepts authenticated reverse tunnels over TLS + Yamux; see [Tunnel](#tunnel).
 - `faketls_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
-- `webproxy_pass`: terminates HTTPS, serves the authenticated Telegram WEB proxy bridge and multiplexes WebSocket streams to a fixed MTProxy backend. Requires a compatible Telegram client and ACME; no separate HTTP listener or reverse proxy is needed. See [Telegram WEB proxy](#18-telegram-web-proxy).
+- `webproxy_pass`: terminates HTTPS, serves the authenticated Telegram WEB proxy bridge and multiplexes WebSocket streams to a fixed MTProxy backend. Requires a compatible Telegram client and ACME; no separate HTTP listener or reverse proxy is needed. See [Telegram WEB proxy](#telegram-web-proxy).
 
 | Timeout | Default | Scope |
 | --- | --- | --- |
@@ -323,38 +328,9 @@ The HTTP termination actions advertise HTTP/1.1 and ACME ALPN; `tcp_pass` advert
 
 A pnproxy instance behind NAT can publish TLS services through another pnproxy instance on public TCP 443. Point both public DNS names at the public server.
 
-Public server:
+Configure `tunnel_server secret SECRET` on the public server and `tunnel_raw_pass name NAME` for each published hostname. On the private server, set `tunnel.url` to `tls://NAME:SECRET@HOST:443` and configure the TLS rules for the published services. No local TLS listener is required.
 
-```yaml
-tls:
-  listen: ":443"
-  acme:
-    cache: ./certs
-    hosts:
-      - tunnel.example.com
-  rules:
-    - name: tunnel.example.com
-      action: tunnel_server secret SECRET
-    - name: home.example.com
-      action: tunnel_raw_pass name home
-  default:
-    action: reject
-```
-
-Private server (no local TLS listener required):
-
-```yaml
-tunnel:
-  url: tls://home:SECRET@tunnel.example.com
-tls:
-  acme:
-    cache: ./certs
-    hosts:
-      - home.example.com
-  rules:
-    - name: home.example.com
-      action: http_pass host 127.0.0.1 port 8123
-```
+See [Publishing services behind NAT](#publishing-services-behind-nat) for complete configurations.
 
 The public server routes connections to named sessions. The URL defaults to port 443 and verifies the server certificate. A new connection with the same name replaces the old session. The client reconnects after five seconds. Raw forwarding preserves TLS and ACME traffic. Clients sharing a secret can claim any name.
 
@@ -379,35 +355,62 @@ Request diagnostics default to HTTPS for URLs without a scheme, use proxy-mode H
 
 ## Practical scenarios
 
-Each numbered YAML example is an independent `pnproxy.yaml`, unless explicitly marked as an action fragment. Apply one at a time; don't concatenate duplicate module keys. Replace LAN addresses with your own; example.org/example.com are illustrative external sites and `your-domain.example` is a placeholder for a domain you own. Start pnproxy as shown in [Quick start](#quick-start), then run the checks from the indicated client/network.
+In diagrams, `192.168.1.x` denotes example private LAN addresses, `127.0.0.1` denotes loopback on the same host, and `203.0.113.10` is a documentation-only example of a public-facing address (replace it with your real public IP). Public origin and resolver addresses vary.
 
-- [1. Plain DNS, DoT and DoH](#1-plain-dns-dot-and-doh)
-- [2. DNS ad blocking and multiple static addresses](#2-dns-ad-blocking-and-multiple-static-addresses)
-- [3. Standalone HTTP forward proxy](#3-standalone-http-forward-proxy)
-- [4. Selective forward proxy via HTTP upstream](#4-selective-forward-proxy-via-http-upstream)
-- [5. HTTP and TLS via a SOCKS5 upstream](#5-http-and-tls-via-a-socks5-upstream)
-- [6. HTTP passthrough and HTTPS redirect](#6-http-passthrough-and-https-redirect)
-- [7. TLS passthrough and backend port mapping](#7-tls-passthrough-and-backend-port-mapping)
-- [8. Separate listener and proxy actions](#8-separate-listener-and-proxy-actions)
-- [9. Automatic classification and proxy routing](#9-automatic-classification-and-proxy-routing)
-- [10. ByeDPI with explicit proxy](#10-byedpi-with-explicit-proxy)
-- [11. TLS action list and fallback](#11-tls-action-list-and-fallback)
-- [12. TLS termination for a web application (ACME)](#12-tls-termination-for-a-web-application-acme)
-- [13. TLS termination for a TCP service](#13-tls-termination-for-a-tcp-service)
-- [14. Authenticated HTTPS forward proxy](#14-authenticated-https-forward-proxy)
-- [15. Telegram Fake TLS with MTProxy backend](#15-telegram-fake-tls-with-mtproxy-backend)
-- [16. Multiple services on one public TLS port](#16-multiple-services-on-one-public-tls-port)
-- [17. Monitoring and diagnostics](#17-monitoring-and-diagnostics)
-- [18. Telegram WEB proxy](#18-telegram-web-proxy)
+Each complete YAML example is an independent `pnproxy.yaml`, unless explicitly marked as an action fragment. Apply one at a time, including alternatives within a scenario; don't concatenate duplicate module keys. Replace LAN addresses with your own; example.org/example.com are illustrative external sites and `your-domain.example` is a placeholder for a domain you own. Start pnproxy as shown in [Quick start](#quick-start), then run the checks from the indicated client/network.
 
-### 1. Plain DNS, DoT and DoH
+**DNS and LAN routing**
+
+- [Plain DNS, DoT and DoH](#plain-dns-dot-and-doh)
+- [DNS filtering and local DNS](#dns-filtering-and-local-dns)
+- [HTTP passthrough and HTTPS redirect](#http-passthrough-and-https-redirect)
+- [TLS passthrough and backend port mapping](#tls-passthrough-and-backend-port-mapping)
+
+**Forward proxy and access control**
+
+- [Standalone HTTP forward proxy](#standalone-http-forward-proxy)
+- [Forward proxy via upstream proxies](#forward-proxy-via-upstream-proxies)
+- [Multiple upstream proxies by domain](#multiple-upstream-proxies-by-domain)
+- [Domain-based access control](#domain-based-access-control)
+- [Separate listener and proxy actions](#separate-listener-and-proxy-actions)
+
+**Automatic classification and fallback**
+
+- [Automatic classification and proxy routing](#automatic-classification-and-proxy-routing)
+- [ByeDPI with explicit proxy and DNS routing](#byedpi-with-explicit-proxy-and-dns-routing)
+- [TLS fallback and upstream failover](#tls-fallback-and-upstream-failover)
+
+**TLS termination and reverse proxy**
+
+- [TLS termination for a web application (ACME)](#tls-termination-for-a-web-application-acme)
+- [TLS termination for a TCP service](#tls-termination-for-a-tcp-service)
+- [Authenticated HTTPS forward proxy](#authenticated-https-forward-proxy)
+
+**Reverse tunnels**
+
+- [Publishing services behind NAT](#publishing-services-behind-nat)
+- [Multiple reverse tunnels on one server](#multiple-reverse-tunnels-on-one-server)
+
+**Telegram proxies**
+
+- [Telegram Fake TLS with MTProxy backend](#telegram-fake-tls-with-mtproxy-backend)
+- [Telegram WEB proxy](#telegram-web-proxy)
+
+**Combined deployment and diagnostics**
+
+- [Multiple services on one public TLS port](#multiple-services-on-one-public-tls-port)
+- [Monitoring and diagnostics](#monitoring-and-diagnostics)
+
+### DNS and LAN routing
+
+#### Plain DNS, DoT and DoH
 
 Forward IPv4 DNS queries to an upstream resolver.
 
 ```mermaid
 flowchart LR
-  C[LAN client] -->|UDP DNS| P[pnproxy DNS]
-  P -->|DNS / DoT / DoH| D[DNS provider]
+  C["LAN client<br/>192.168.1.100"] -->|DNS UDP/53| P["pnproxy DNS<br/>192.168.1.2"]
+  P -->|DNS UDP or TCP/53, DoT TCP/853, DoH TCP/443| D["DNS provider<br/>Public IP"]
 ```
 
 ```yaml
@@ -417,34 +420,13 @@ dns:
     action: doh provider cloudflare
 ```
 
-Alternative standalone configurations (select one upstream at a time):
+To use a different upstream, replace `dns.default.action` with one of these values:
 
-Plain DNS:
-
-```yaml
-dns:
-  listen: "192.168.1.2:53"
-  default:
-    action: dns server 8.8.8.8
-```
-
-DNS over TLS:
-
-```yaml
-dns:
-  listen: "192.168.1.2:53"
-  default:
-    action: dot provider quad9
-```
-
-DNS over HTTPS with an explicit URL:
-
-```yaml
-dns:
-  listen: "192.168.1.2:53"
-  default:
-    action: doh server https://1.1.1.1/dns-query
-```
+| Upstream | Action |
+| --- | --- |
+| Plain DNS | `dns server 8.8.8.8` |
+| DNS over TLS | `dot provider quad9` |
+| DNS over HTTPS (explicit URL) | `doh server https://1.1.1.1/dns-query` |
 
 Verify after starting each configuration:
 
@@ -456,18 +438,18 @@ dig +tcp @192.168.1.2 example.org A +time=2 +tries=1
 
 Only the A query should resolve through this listener. AAAA has no forwarded answer; TCP DNS is not served by pnproxy. The precise TCP error depends on the network and any other service sharing that port.
 
-**Expected / prerequisites:** A records should resolve; AAAA is not forwarded. Restart pnproxy after changing the default action. Provider connectivity and certificate validation require live testing.
+**Notes:** Restart pnproxy after changing the default action.
 
-### 2. DNS ad blocking and multiple static addresses
+#### DNS filtering and local DNS
 
 Sinkhole a domain list; return multiple addresses for a local service.
 
 ```mermaid
 flowchart LR
-  C[LAN client] --> P[pnproxy DNS]
+  C["LAN client<br/>192.168.1.100"] -->|DNS UDP/53| P["pnproxy DNS<br/>192.168.1.2"]
   P -.->|Ads A: 0.0.0.0| C
-  P -.->|Local service A: LAN addresses| C
-  P -->|Other| D[DoH resolver]
+  P -.->|Local service A: 192.168.1.10, 192.168.1.11| C
+  P -->|DoH TCP/443| D["DoH resolver<br/>Public IP"]
 ```
 
 ```yaml
@@ -492,16 +474,114 @@ dig @192.168.1.2 doubleclick.net A +short
 dig @192.168.1.2 app.home.arpa A +short
 ```
 
-**Expected / prerequisites:** Expect 0.0.0.0 and the two local IPs respectively. DNS filtering applies only to clients using this resolver.
+**Notes:** Expect 0.0.0.0 and the two local IPs respectively.
 
-### 3. Standalone HTTP forward proxy
+##### Split-horizon DNS
+
+Resolve a public application hostname to a private address on the LAN, avoiding NAT loopback. The local backend terminates TLS with its own valid certificate.
+
+```mermaid
+flowchart LR
+  C["LAN client<br/>192.168.1.100"] -->|DNS UDP/53| P["pnproxy DNS<br/>192.168.1.2"]
+  P -.->|A: 192.168.1.10| C
+  C -->|HTTPS TCP/443| B["Local TLS backend<br/>192.168.1.10"]
+  P -->|DoH TCP/443| D["DNS provider<br/>Public IP"]
+```
+
+```yaml
+hosts:
+  local: app.your-domain.example
+dns:
+  listen: "192.168.1.2:53"
+  rules:
+    - name: local
+      action: static address 192.168.1.10
+  default:
+    action: doh provider cloudflare
+```
+
+Verify from the LAN:
+
+```sh
+dig @192.168.1.2 app.YOUR_REAL_DOMAIN A +short
+curl --resolve app.YOUR_REAL_DOMAIN:443:192.168.1.10 -I https://app.YOUR_REAL_DOMAIN/
+```
+
+**Notes:** The local DNS answer is 192.168.1.10. Public DNS remains unchanged. The backend must present a certificate valid for the public hostname. Alternatively, point the static answer to pnproxy and use the TLS reverse proxy from [TLS termination for a web application (ACME)](#tls-termination-for-a-web-application-acme).
+
+#### HTTP passthrough and HTTPS redirect
+
+Select HTTP handling based on Host. This is not arbitrary backend rewriting.
+
+```mermaid
+flowchart LR
+  C["HTTP client<br/>192.168.1.100"] -->|HTTP TCP/80| P["pnproxy<br/>192.168.1.2"]
+  P -->|raw_pass TCP/80| W["HTTP origin<br/>Public IP"]
+  P -.->|307 Location| C
+```
+
+```yaml
+http:
+  listen: "192.168.1.2:80"
+  rules:
+    - name: example.org
+      action: redirect scheme https code 307
+  default:
+    action: raw_pass
+```
+
+Verify:
+
+```sh
+curl -I --resolve example.org:80:192.168.1.2 'http://example.org/path?q=1'
+curl -I --resolve example.com:80:192.168.1.2 http://example.com/
+```
+
+**Notes:** First Location should preserve path and query. The client must be able to reach HTTPS separately. Do not direct DNS resolution on pnproxy back to its own listener; the local loop guard is not a substitute for correct DNS.
+
+#### TLS passthrough and backend port mapping
+
+Route by SNI without terminating the client's TLS.
+
+```mermaid
+flowchart LR
+  C["Client<br/>192.168.1.100"] -->|TLS SNI TCP/443| P["pnproxy<br/>192.168.1.2"]
+  P -->|app.example.org TCP/10443| A["Backend TLS<br/>192.168.1.10"]
+  P -->|other.example.org TCP/20443| B["Backend TLS<br/>192.168.1.11"]
+  P -->|Default TCP/443| W["Origin TLS<br/>Public IP"]
+```
+
+```yaml
+tls:
+  listen: "192.168.1.2:443"
+  rules:
+    - name: app.example.org
+      action: raw_pass host 192.168.1.10 port 10443
+    - name: other.example.org
+      action: raw_pass host 192.168.1.11 port 20443
+  default:
+    action: raw_pass
+```
+
+Verify:
+
+```sh
+openssl s_client -connect 192.168.1.2:443 -servername app.example.org -verify_hostname app.example.org -verify_return_error </dev/null
+curl --resolve app.example.org:443:192.168.1.2 https://app.example.org/
+```
+
+**Notes:** Backend must run TLS with a trusted matching certificate. Name/port rewriting does not change SNI.
+
+### Forward proxy and access control
+
+#### Standalone HTTP forward proxy
 
 Use pnproxy with no DNS, HTTP or TLS listening sockets.
 
 ```mermaid
 flowchart LR
-  C[Browser] -->|HTTP or CONNECT| P[pnproxy 3128]
-  P -->|Direct HTTP / TLS| W[Origin]
+  C["Browser<br/>Same host"] -->|HTTP or CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|HTTP TCP/80 or TLS TCP/443| W["Origin<br/>Public IP"]
 ```
 
 ```yaml
@@ -516,18 +596,18 @@ curl -x http://127.0.0.1:3128 -I http://example.org/
 curl -x http://127.0.0.1:3128 -I https://example.org/
 ```
 
-**Expected / prerequisites:** Both use implicit raw_pass. CONNECT expects a TLS ClientHello; SNI takes priority and the authority host is a fallback. It is not arbitrary TCP. No auth.
+**Notes:** Both use implicit raw_pass. CONNECT expects a TLS ClientHello; SNI takes priority and the authority host is a fallback. It is not arbitrary TCP. No auth.
 
-### 4. Selective forward proxy via HTTP upstream
+#### Forward proxy via upstream proxies
 
 Use HTTP and TLS routing rules on the explicit proxy only.
 
 ```mermaid
 flowchart LR
-  C[Client] --> P[pnproxy 3128]
-  P -->|Selected names| U[HTTP upstream]
-  U --> W[Origin]
-  P -->|Other names| W
+  C["Client<br/>Same host"] -->|HTTP or CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|Selected names TCP/18080| U["HTTP upstream<br/>192.168.1.3"]
+  U -->|HTTP TCP/80 or TLS TCP/443| W["Origin<br/>Public IP"]
+  P -->|Other names TCP/80 or 443| W
 ```
 
 ```yaml
@@ -551,17 +631,17 @@ curl -x http://127.0.0.1:3128 -I http://example.org/
 curl -x http://127.0.0.1:3128 -I https://example.com/
 ```
 
-**Expected / prerequisites:** Observe upstream logs for selected requests. Add URL user:password@host if required; percent-encode URL credentials.
+**Notes:** Observe upstream logs for selected requests.
 
-### 5. HTTP and TLS via a SOCKS5 upstream
+##### SOCKS5 upstream
 
 Expose HTTP proxy locally while using SOCKS5 outward.
 
 ```mermaid
 flowchart LR
-  C[HTTP proxy client] --> P[pnproxy 3128]
-  P -->|SOCKS5| S[Upstream 1080]
-  S --> W[Origin]
+  C["HTTP proxy client<br/>Same host"] -->|HTTP or CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|SOCKS5 TCP/1080| S["Upstream<br/>192.168.1.3"]
+  S -->|HTTP TCP/80 or TLS TCP/443| W["Origin<br/>Public IP"]
 ```
 
 ```yaml
@@ -582,82 +662,109 @@ curl -x http://127.0.0.1:3128 -I http://example.org/
 curl -x http://127.0.0.1:3128 -I https://example.org/
 ```
 
-**Expected / prerequisites:** Requires working SOCKS5 server. Incoming SOCKS5 is not supported.
+**Notes:** Requires working SOCKS5 server. Incoming SOCKS5 is not supported.
 
-### 6. HTTP passthrough and HTTPS redirect
+For either upstream type, authentication can use URL userinfo, for example `proxy http://USER:PASSWORD@192.168.1.3:18080` or `proxy socks5://USER:PASSWORD@192.168.1.3:1080`. Percent-encode special characters in credentials.
 
-Select HTTP handling based on Host. This is not arbitrary backend rewriting.
+#### Multiple upstream proxies by domain
+
+Choose different upstreams for different domain groups and connect directly to other sites.
 
 ```mermaid
 flowchart LR
-  C[HTTP client] --> P[pnproxy 80]
-  P -->|raw_pass| W[HTTP origin]
-  P -.->|307 Location| C
+  C["Client<br/>Same host"] -->|HTTP or CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|Group A TCP/18080| A["HTTP proxy<br/>192.168.1.3"]
+  P -->|Group B TCP/1080| B["SOCKS5 proxy<br/>192.168.1.4"]
+  P -->|Other sites TCP/80 or 443| I["Internet<br/>Public IP"]
+  A --> I
+  B --> I
 ```
 
 ```yaml
+hosts:
+  group_a: example.org
+  group_b: example.net
 http:
-  listen: "192.168.1.2:80"
   rules:
-    - name: example.org
-      action: redirect scheme https code 307
+    - name: group_a
+      action: proxy_pass proxy http://192.168.1.3:18080
+    - name: group_b
+      action: proxy_pass proxy socks5://192.168.1.4:1080
   default:
     action: raw_pass
+tls:
+  rules:
+    - name: group_a
+      action: proxy_pass proxy http://192.168.1.3:18080
+    - name: group_b
+      action: proxy_pass proxy socks5://192.168.1.4:1080
+  default:
+    action: raw_pass
+proxy:
+  listen: "127.0.0.1:3128"
 ```
 
 Verify:
 
 ```sh
-curl -I --resolve example.org:80:192.168.1.2 'http://example.org/path?q=1'
-curl -I --resolve example.com:80:192.168.1.2 http://example.com/
+for host in example.org example.net example.com; do
+  curl -x http://127.0.0.1:3128 -I "https://$host/"
+done
 ```
 
-**Expected / prerequisites:** First Location should preserve path and query. The client must be able to reach HTTPS separately. Do not direct DNS resolution on pnproxy back to its own listener; the local loop guard is not a substitute for correct DNS.
+**Notes:** Check upstream logs to confirm each route. Both upstreams must be reachable.
 
-### 7. TLS passthrough and backend port mapping
+#### Domain-based access control
 
-Route by SNI without terminating the client's TLS.
+Allow selected domains through an explicit proxy and reject other HTTP requests and TLS connections.
 
 ```mermaid
 flowchart LR
-  C[Client] -->|TLS SNI| P[pnproxy 443]
-  P -->|app.example.org| A[Backend TLS 10443]
-  P -->|other.example.org| B[Backend TLS 20443]
-  P -->|Default| W[Origin TLS]
+  C["Client<br/>Same host"] -->|HTTP or CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|Allowed TCP/80 or 443| I["Internet<br/>Public IP"]
+  P -->|Other domains| R[Reject]
 ```
 
 ```yaml
-tls:
-  listen: "192.168.1.2:443"
+hosts:
+  allowed: example.org example.com
+http:
   rules:
-    - name: app.example.org
-      action: raw_pass host 192.168.1.10 port 10443
-    - name: other.example.org
-      action: raw_pass host 192.168.1.11 port 20443
+    - name: allowed
+      action: raw_pass
   default:
-    action: raw_pass
+    action: reject
+tls:
+  rules:
+    - name: allowed
+      action: raw_pass
+  default:
+    action: reject
+proxy:
+  listen: "127.0.0.1:3128"
 ```
 
 Verify:
 
 ```sh
-openssl s_client -connect 192.168.1.2:443 -servername app.example.org -verify_hostname app.example.org -verify_return_error </dev/null
-curl --resolve app.example.org:443:192.168.1.2 https://app.example.org/
+curl -x http://127.0.0.1:3128 -I https://example.org/
+curl -x http://127.0.0.1:3128 -I http://example.net/
+curl -x http://127.0.0.1:3128 -I https://example.net/
 ```
 
-**Expected / prerequisites:** Backend must run TLS with a trusted matching certificate. Name/port rewriting does not change SNI.
+**Notes:** Allowed domains and their subdomains are forwarded; other HTTP requests receive 403 and other TLS connections are closed. This is a proxy routing policy, not a network firewall or a guarantee against client bypass.
 
-### 8. Separate listener and proxy actions
+#### Separate listener and proxy actions
 
 Use one configuration with different policies for direct and explicit proxy inputs.
 
 ```mermaid
 flowchart LR
-  C[LAN client] -->|Direct HTTP / TLS| P[pnproxy listener]
-  X[Proxy client] -->|HTTP / CONNECT| Q[pnproxy proxy]
-  P --> W[Origin]
-  Q --> U[Upstream proxy]
-  U --> W
+  C["LAN client<br/>192.168.1.100"] -->|HTTP TCP/80 or TLS TCP/443| P["pnproxy listener<br/>192.168.1.2"]
+  X["Proxy client<br/>192.168.1.101"] -->|HTTP or CONNECT TCP/3128| Q["pnproxy proxy<br/>192.168.1.2"]
+  P -->|HTTP TCP/80 or TLS TCP/443| W["Origin<br/>Public IP"]
+  Q -->|HTTP or CONNECT TCP/18080| U["Upstream proxy<br/>192.168.1.3"]
+  U -->|HTTP TCP/80 or TLS TCP/443| W
 ```
 
 ```yaml
@@ -684,18 +791,20 @@ curl -I --resolve example.org:443:192.168.1.2 https://example.org/
 curl -I -x http://192.168.1.2:3128 https://example.org/
 ```
 
-**Expected / prerequisites:** Compare upstream logs. Same hostname, different entry modes. Firewall LAN listeners.
+**Notes:** Compare upstream logs. Same hostname, different entry modes.
 
-### 9. Automatic classification and proxy routing
+### Automatic classification and fallback
+
+#### Automatic classification and proxy routing
 
 Use actual http_get result labels to route only positive proxy tests.
 
 ```mermaid
 flowchart TD
   C[Client DNS or proxy request] --> H[http_get classifier]
-  H --> D[Direct HTTPS check]
-  D -->|Selected status| S[Compare via status proxy]
-  D -->|Direct fails without bytes| P[Check via proxy]
+  H --> D["Direct HTTPS check<br/>Public IP"]
+  D -->|Selected status| S["Compare via status proxy<br/>192.168.1.3"]
+  D -->|Direct fails without bytes| P["Check via proxy<br/>192.168.1.3"]
   S -->|Positive unlisted status| M[proxy_status_ok]
   P -->|Positive HTTP status| N[proxy_ok]
   M --> R[Route via upstream]
@@ -736,9 +845,9 @@ curl -s http://127.0.0.1:8081/api/hosts
 curl -x http://127.0.0.1:3128 -I https://example.org/
 ```
 
-**Expected / prerequisites:** Use controlled test hosts to trigger exact statuses. Result depends on network; cache 1h. Optional status_proxy URL and sni/sni_timeout have different probe roles; sni changes diagnostics only, not forwarding.
+**Notes:** Use controlled test hosts to trigger exact statuses. Result depends on network; cache 1h. Optional status_proxy URL and sni/sni_timeout have different probe roles; sni changes diagnostics only, not forwarding.
 
-#### Optional alternate SNI and separate status proxy
+##### Optional alternate SNI and separate status proxy
 
 The alternate SNI is only a classifier probe, not a rewrite for the visitor's TLS connection. A separate status proxy can be used to compare selected HTTP response codes.
 
@@ -763,26 +872,63 @@ tls:
 proxy:
   listen: "127.0.0.1:3128"
 api:
-  listen: "127.0.0.1:1984"
+  listen: "127.0.0.1:8081"
 log:
   level: trace
 ```
 
 ```sh
 curl -v -x http://127.0.0.1:3128 https://example.org/
-curl -s http://127.0.0.1:1984/api/hosts
+curl -s http://127.0.0.1:8081/api/hosts
 ```
 
-**Expected / prerequisites:** Replace the alternate SNI and test target with appropriate controlled endpoints and configure both upstreams. The returned status determines routing; no particular classification is guaranteed. The alternate-SNI probe does not verify its certificate, so never use its result as an identity/authentication decision.
+**Notes:** Replace the alternate SNI and test target with appropriate controlled endpoints and configure both upstreams. The returned status determines routing; no particular classification is guaranteed. The alternate-SNI probe does not verify its certificate, so never use its result as an identity/authentication decision.
 
-### 10. ByeDPI with explicit proxy
+##### Routing throttled websites
 
-Apply the platform-specific TLS first-record handling to selected domains.
+Use the classifier to send domains with insufficient direct transfer performance through an upstream proxy.
 
 ```mermaid
 flowchart LR
-  C[Browser] -->|CONNECT| P[pnproxy 3128]
-  P -->|bye_pass| W[TLS origin]
+  C["Client<br/>Same host"] -->|CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|Direct HTTPS probe TCP/443| I["Origin<br/>Public IP"]
+  P -->|Throttled or proxy reachable TCP/18080| U["Upstream proxy<br/>192.168.1.3"]
+  U -->|TLS TCP/443| I
+```
+
+```yaml
+hosts:
+  direct_ok: example.org
+  checks: http_get timeout 3s read_size 32000 proxy http://192.168.1.3:18080
+tls:
+  rules:
+    - name: direct_throttled proxy_ok
+      action: proxy_pass proxy http://192.168.1.3:18080
+  default:
+    action: raw_pass
+proxy:
+  listen: "127.0.0.1:3128"
+api:
+  listen: "127.0.0.1:8081"
+```
+
+Verify:
+
+```sh
+curl -x http://127.0.0.1:3128 -I https://example.com/
+curl -s http://127.0.0.1:8081/api/hosts
+```
+
+**Notes:** Use a controlled slow HTTPS endpoint to test classification. `direct_throttled` indicates the byte threshold was not reached before the deadline. `direct_no_body` may simply indicate a small response; add it to the proxy rule only if desired. The static `direct_ok` group bypasses classification for example.org. Classification does not guarantee better performance through the proxy.
+
+#### ByeDPI with explicit proxy and DNS routing
+
+Apply the platform-specific TLS first-record handling to selected domains. Both variants require Linux or Windows; effectiveness depends on the kernel and network.
+
+```mermaid
+flowchart LR
+  C["Browser<br/>Same host"] -->|CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|bye_pass TCP/443| W["TLS origin<br/>Public IP"]
 ```
 
 ```yaml
@@ -800,18 +946,64 @@ Verify:
 curl -x http://127.0.0.1:3128 -I https://example.org/
 ```
 
-**Expected / prerequisites:** Linux/Windows only. Kernel and network behavior must be tested; do not assume success. On other platforms the action returns an unsupported error and a configured fallback can be attempted.
+##### DNS-based routing for the entire LAN
 
-### 11. TLS action list and fallback
+Apply ByeDPI to selected domains without configuring an explicit proxy on each device.
 
-Try direct, then ByeDPI, then HTTP proxy when an early error is returned.
+```mermaid
+flowchart LR
+  C["LAN client<br/>192.168.1.100"] -->|DNS UDP/53| D["pnproxy DNS<br/>192.168.1.2"]
+  D -->|DoH TCP/443| R["DNS provider<br/>Public IP"]
+  C -->|HTTP TCP/80 or TLS TCP/443| P["pnproxy<br/>192.168.1.2"]
+  P -->|bye_pass TCP/443| I["Selected origin<br/>Public IP"]
+  C -->|Other sites TCP/80 or 443| W["Internet<br/>Public IP"]
+```
+
+```yaml
+hosts:
+  selected: example.org
+dns:
+  listen: "192.168.1.2:53"
+  rules:
+    - name: selected
+      action: static address 192.168.1.2
+  default:
+    action: doh provider cloudflare
+http:
+  listen: "192.168.1.2:80"
+  rules:
+    - name: selected
+      action: redirect scheme https
+  default:
+    action: reject
+tls:
+  listen: "192.168.1.2:443"
+  rules:
+    - name: selected
+      action: bye_pass response_timeout 3s
+  default:
+    action: reject
+```
+
+Verify from a LAN device:
+
+```sh
+dig @192.168.1.2 example.org A +short
+curl --resolve example.org:443:192.168.1.2 -I https://example.org/
+```
+
+**Notes:** Distribute pnproxy DNS through DHCP and restrict listeners to the LAN. Client DoH, cached DNS and QUIC may bypass the policy.
+
+#### TLS fallback and upstream failover
+
+Try direct, then ByeDPI, then HTTP proxy. Both examples use ordered TLS actions: the next action is attempted only on a retryable early error, not after relay starts or TLS is consumed. This is not load balancing.
 
 ```mermaid
 flowchart TD
-  C[TLS client] --> A[raw_pass]
+  C["TLS client<br/>Same host"] --> A[raw_pass]
   A -->|Early error| B[bye_pass]
-  B -->|Early error| P[proxy_pass]
-  A -->|Relay| W[Origin]
+  B -->|Early error| P["proxy_pass via 192.168.1.3"]
+  A -->|Relay| W["Origin<br/>Public IP"]
   B -->|Relay| W
   P --> W
 ```
@@ -836,17 +1028,50 @@ Verify:
 curl -v -x http://127.0.0.1:3128 https://example.org/
 ```
 
-**Expected / prerequisites:** Use a controlled failure lab to verify order. No retry after relay starts or TLS is consumed. Outside Linux/Windows, `bye_pass` returns an unsupported error and the next action can run.
+**Notes:** Use a controlled failure lab to verify order.
 
-### 12. TLS termination for a web application (ACME)
+##### Upstream proxy failover
+
+Try a secondary upstream when the primary fails before TLS relay begins.
+
+```mermaid
+flowchart LR
+  C["Client<br/>Same host"] -->|CONNECT TCP/3128| P["pnproxy<br/>127.0.0.1"]
+  P -->|First TCP/18080| A["HTTP proxy<br/>192.168.1.3"]
+  P -->|Early failure TCP/1080| B["SOCKS5 proxy<br/>192.168.1.4"]
+  A -->|TLS TCP/443| I["Origin<br/>Public IP"]
+  B -->|TLS TCP/443| I
+```
+
+```yaml
+tls:
+  default:
+    proxy_action:
+      - proxy_pass proxy http://192.168.1.3:18080 proxy_connect_timeout 2s connect_timeout 3s response_timeout 3s
+      - proxy_pass proxy socks5://192.168.1.4:1080 proxy_connect_timeout 2s connect_timeout 3s response_timeout 3s
+proxy:
+  listen: "127.0.0.1:3128"
+log:
+  level: debug
+```
+
+Verify with the primary upstream stopped:
+
+```sh
+curl -v -x http://127.0.0.1:3128 https://example.org/
+```
+
+### TLS termination and reverse proxy
+
+#### TLS termination for a web application (ACME)
 
 Accept HTTPS, obtain certificates, forward plaintext HTTP to an existing app.
 
 ```mermaid
 flowchart LR
-  C[Browser] -->|HTTPS| P[pnproxy 443]
-  P -->|HTTP| B[Web app 8080]
-  P -.->|ACME| A[Certificate authority]
+  C["Browser<br/>Public client IP"] -->|HTTPS TCP/443| P["pnproxy<br/>Public IP: 203.0.113.10"]
+  P -->|HTTP TCP/8080| B["Web app<br/>127.0.0.1"]
+  P -.->|ACME HTTPS TCP/443| A["Certificate authority<br/>Public IP"]
 ```
 
 ```yaml
@@ -873,17 +1098,17 @@ curl -I https://app.YOUR_REAL_DOMAIN/
 openssl s_client -connect app.YOUR_REAL_DOMAIN:443 -servername app.YOUR_REAL_DOMAIN -verify_hostname app.YOUR_REAL_DOMAIN -verify_return_error </dev/null
 ```
 
-**Expected / prerequisites:** Real public DNS/TCP 443, persist cache, launch app on 8080. Verify backend sees original Host and X-Forwarded headers.
+**Notes:** Real public DNS/TCP 443, persist cache, launch app on 8080. Verify backend sees original Host and X-Forwarded headers.
 
-### 13. TLS termination for a TCP service
+#### TLS termination for a TCP service
 
 Convert incoming TLS to a plaintext TCP stream; unlike raw_pass, backend needs no certificate.
 
 ```mermaid
 flowchart LR
-  C[TLS client] -->|TLS| P[pnproxy 443]
-  P -->|Plain TCP| B[TCP service 9000]
-  P -.-> A[ACME CA]
+  C["TLS client<br/>Public client IP"] -->|TLS TCP/443| P["pnproxy<br/>Public IP: 203.0.113.10"]
+  P -->|Plain TCP/9000| B["TCP service<br/>127.0.0.1"]
+  P -.->|ACME HTTPS TCP/443| A["ACME CA<br/>Public IP"]
 ```
 
 ```yaml
@@ -909,17 +1134,17 @@ Verify:
 printf 'hello\n' | openssl s_client -quiet -connect tcp.YOUR_REAL_DOMAIN:443 -servername tcp.YOUR_REAL_DOMAIN -verify_hostname tcp.YOUR_REAL_DOMAIN -verify_return_error
 ```
 
-**Expected / prerequisites:** Use a real public DNS name. Verify cert and echoed data; stop the client with Ctrl+C if the backend keeps the connection open. Certificate acquisition has an extended deadline.
+**Notes:** Use a real public DNS name. Verify cert and echoed data; stop the client with Ctrl+C if the backend keeps the connection open. Certificate acquisition has an extended deadline.
 
-### 14. Authenticated HTTPS forward proxy
+#### Authenticated HTTPS forward proxy
 
 Encrypt the client-to-proxy connection and require Basic authentication.
 
 ```mermaid
 flowchart LR
-  C[Client] -->|Outer TLS + proxy auth| P[pnproxy HTTPS proxy 443]
-  P -->|HTTP or inner CONNECT TLS| W[Origin]
-  P -.-> A[ACME CA]
+  C["Client<br/>Public client IP"] -->|HTTPS proxy auth TCP/443| P["pnproxy HTTPS proxy<br/>Public IP: 203.0.113.10"]
+  P -->|HTTP TCP/80 or TLS TCP/443| W["Origin<br/>Public IP"]
+  P -.->|ACME HTTPS TCP/443| A["ACME CA<br/>Public IP"]
 ```
 
 ```yaml
@@ -945,19 +1170,196 @@ curl -v --proxy https://proxy.YOUR_REAL_DOMAIN:443 --proxy-user 'USER:YOUR_PASSW
 curl -v --proxy https://proxy.YOUR_REAL_DOMAIN:443 https://example.org/
 ```
 
-**Expected / prerequisites:** Expect an authorized tunnel to the origin and a 407 for the unauthenticated CONNECT. Replace placeholders, avoid spaces in credentials, keep config private. Other direct SNI names have no default listener; do not turn public listener into open relay. Test certificate issuance and client support.
+**Notes:** Expect an authorized tunnel to the origin and a 407 for the unauthenticated CONNECT. Replace placeholders, avoid spaces in credentials, keep config private. Other direct SNI names have no default listener; do not turn public listener into open relay.
 
-### 15. Telegram Fake TLS with MTProxy backend
+### Reverse tunnels
+
+#### Publishing services behind NAT
+
+Publish Home Assistant through a public VPS without opening inbound ports at home.
+
+```mermaid
+flowchart LR
+  C["Browser<br/>Public client IP"] -->|HTTPS TCP/443| V["Public pnproxy<br/>Public IP: 203.0.113.10"]
+  H["Home pnproxy<br/>192.168.1.2"] -->|Outgoing TLS tunnel TCP/443| V
+  V -.->|Application TLS over tunnel| H
+  H -->|HTTP TCP/8123| A["Home Assistant<br/>127.0.0.1"]
+```
+
+Public server:
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    cache: /config/acme
+    hosts:
+      - tunnel.your-domain.example
+  rules:
+    - name: tunnel.your-domain.example
+      action: tunnel_server secret REPLACE_WITH_STRONG_SECRET
+    - name: home.your-domain.example
+      action: tunnel_raw_pass name home
+  default:
+    action: reject
+```
+
+Home server (no inbound listener required):
+
+```yaml
+tunnel:
+  url: tls://home:REPLACE_WITH_STRONG_SECRET@tunnel.your-domain.example:443
+tls:
+  acme:
+    cache: /config/acme
+    hosts:
+      - home.your-domain.example
+  rules:
+    - name: home.your-domain.example
+      action: http_pass host 127.0.0.1 port 8123
+  default:
+    listen_action: reject
+```
+
+Verify from outside the home network:
+
+```sh
+curl -I https://home.YOUR_REAL_DOMAIN/
+```
+
+**Notes:** Both public DNS names point to the VPS. Use the same strong URL-safe tunnel secret on both instances. TLS for the application terminates at home; persist both ACME caches. Configure Home Assistant to trust the actual reverse proxy address and accept forwarded headers. See [Tunnel](#tunnel).
+
+##### Remote HTTPS proxy
+
+Use a home Internet connection remotely through a public VPS, with HTTPS proxy authentication at home.
+
+```mermaid
+flowchart LR
+  C["Proxy client<br/>Public client IP"] -->|HTTPS proxy TCP/443| V["Public pnproxy<br/>Public IP: 203.0.113.10"]
+  H["Home pnproxy<br/>192.168.1.2"] -->|Outgoing TLS tunnel TCP/443| V
+  V -.->|HTTPS proxy traffic over tunnel| H
+  H -->|HTTP TCP/80 or TLS TCP/443| I["Internet<br/>Public IP"]
+```
+
+Reuse the public configuration above, replacing `home.your-domain.example` with `proxy.your-domain.example` in its routing rule. Use this home configuration:
+
+```yaml
+tunnel:
+  url: tls://home:REPLACE_WITH_STRONG_SECRET@tunnel.your-domain.example:443
+tls:
+  acme:
+    cache: /config/acme
+    hosts:
+      - proxy.your-domain.example
+  rules:
+    - name: proxy.your-domain.example
+      listen_action: https_proxy username USER password REPLACE_WITH_STRONG_PASSWORD
+  default:
+    listen_action: reject
+    proxy_action: raw_pass
+```
+
+Verify:
+
+```sh
+curl --proxy https://proxy.YOUR_REAL_DOMAIN:443 --proxy-user 'USER:YOUR_PASSWORD' https://example.org/
+curl -v --proxy https://proxy.YOUR_REAL_DOMAIN:443 https://example.org/
+```
+
+**Notes:** Both names resolve to the VPS. Authenticated requests exit through the home connection; unauthenticated requests receive 407. Keep the tunnel secret and proxy credentials separate.
+
+#### Multiple reverse tunnels on one server
+
+Publish services from two private networks through one VPS. Use distinct tunnel names and secrets.
+
+```mermaid
+flowchart LR
+  C["Clients<br/>Public client IP"] -->|HTTPS TCP/443| V["Public pnproxy<br/>Public IP: 203.0.113.10"]
+  A["Home A<br/>192.168.1.2 (LAN A)"] -->|TLS tunnel TCP/443| V
+  B["Home B<br/>192.168.1.2 (LAN B)"] -->|TLS tunnel TCP/443| V
+  V -.->|Service A TLS| A
+  V -.->|Service B TLS| B
+  A -->|HTTP TCP/8123| X["App A<br/>127.0.0.1"]
+  B -->|HTTP TCP/8123| Y["App B<br/>127.0.0.1"]
+```
+
+Public server:
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    cache: /config/acme
+    hosts:
+      - tunnel-a.your-domain.example
+      - tunnel-b.your-domain.example
+  rules:
+    - name: tunnel-a.your-domain.example
+      action: tunnel_server secret REPLACE_WITH_SECRET_A
+    - name: tunnel-b.your-domain.example
+      action: tunnel_server secret REPLACE_WITH_SECRET_B
+    - name: app-a.your-domain.example
+      action: tunnel_raw_pass name home-a
+    - name: app-b.your-domain.example
+      action: tunnel_raw_pass name home-b
+  default:
+    action: reject
+```
+
+Home A:
+
+```yaml
+tunnel:
+  url: tls://home-a:REPLACE_WITH_SECRET_A@tunnel-a.your-domain.example:443
+tls:
+  acme:
+    cache: /config/acme
+    hosts:
+      - app-a.your-domain.example
+  rules:
+    - name: app-a.your-domain.example
+      action: http_pass host 127.0.0.1 port 8123
+  default:
+    action: reject
+```
+
+For Home B, use the same private configuration with `home-b`, `REPLACE_WITH_SECRET_B`, `tunnel-b` and `app-b` instead.
+
+```sh
+curl -I https://app-a.YOUR_REAL_DOMAIN/
+curl -I https://app-b.YOUR_REAL_DOMAIN/
+```
+
+**Notes:** All four DNS names point to the VPS. Keep tunnel names unique. Separate secrets are not a guarantee of session-name isolation; use only trusted tunnel clients.
+
+### Telegram proxies
+
+Both scenarios can use the official MTProxy Docker image as a backend:
+
+```yaml
+services:
+  mtproxy:
+    image: telegrammessenger/proxy:latest
+    restart: unless-stopped
+    environment:
+      - SECRET=REPLACE_WITH_32_HEX_CHARACTERS
+    ports:
+      - "127.0.0.1:8888:443"
+```
+
+Generate the secret with `openssl rand -hex 16` and use the same value in pnproxy and MTProxy. If both containers share a Docker network, omit `ports` and use `host mtproxy port 443` in the pnproxy action instead.
+
+#### Telegram Fake TLS with MTProxy backend
 
 Unwrap Fake TLS and relay to ordinary MTProxy; normal TLS falls back.
 
 ```mermaid
 flowchart LR
-  T[Telegram client] -->|Fake TLS| P[pnproxy 443]
-  P -->|Unwrapped MTProxy| M[MTProxy 8888]
-  M --> TG[Telegram]
-  B[Browser] -->|Normal TLS| P
-  P -->|raw_pass| W[Website TLS]
+  T["Telegram client<br/>Public client IP"] -->|Fake TLS TCP/443| P["pnproxy<br/>Public IP: 203.0.113.10"]
+  P -->|Unwrapped MTProxy TCP/8888| M["MTProxy<br/>127.0.0.1"]
+  M --> TG["Telegram<br/>Public IP"]
+  B["Browser<br/>Public client IP"] -->|Normal TLS TCP/443| P
+  P -->|raw_pass TCP/443| W["Website TLS<br/>Public IP"]
 ```
 
 ```yaml
@@ -976,9 +1378,8 @@ tls:
 Verify:
 
 ```sh
-SECRET=$(openssl rand -hex 16)
-# Set this exact value in pnproxy.yaml and configure the ordinary MTProxy backend.
-docker run -d --name mtproxy -p 127.0.0.1:8888:443 -e SECRET="$SECRET" telegrammessenger/proxy:latest
+SECRET=REPLACE_WITH_32_HEX_CHARACTERS
+# Use the same secret as in pnproxy.yaml and the MTProxy backend.
 DOMAIN=www.microsoft.com
 DOMAIN_HEX=$(printf '%s' "$DOMAIN" | xxd -p -c 256)
 printf 'tg://proxy?server=%s&port=443&secret=ee%s%s\n' YOUR_PUBLIC_IP "$SECRET" "$DOMAIN_HEX"
@@ -986,20 +1387,59 @@ printf 'tg://proxy?server=%s&port=443&secret=ee%s%s\n' YOUR_PUBLIC_IP "$SECRET" 
 openssl s_client -connect YOUR_PUBLIC_IP:443 -servername "$DOMAIN" </dev/null
 ```
 
-**Expected / prerequisites:** Generate the secret before starting pnproxy. Choose a suitable reachable fallback domain, ensure backend secret identical and clocks synchronized. Verify compatibility with your backend image and Telegram client.
+**Notes:** Generate the secret before starting pnproxy. Choose a suitable reachable fallback domain, ensure backend secret identical and clocks synchronized. Verify compatibility with your backend image and Telegram client.
 
-### 16. Multiple services on one public TLS port
+#### Telegram WEB proxy
+
+Serve the Telegram WEB proxy bridge directly on the shared TLS listener and relay WebSocket streams to an ordinary MTProxy backend.
+
+```mermaid
+flowchart LR
+  C["Compatible Telegram client<br/>Public client IP"] -->|HTTPS / WebSocket TCP/443| P["pnproxy<br/>Public IP: 203.0.113.10"]
+  P -->|TCP/8888| M["MTProxy<br/>127.0.0.1"]
+  M --> T["Telegram<br/>Public IP"]
+  P -.->|ACME HTTPS TCP/443| A["ACME CA<br/>Public IP"]
+```
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    cache: /config/acme
+    hosts:
+      - proxy.your-domain.example
+  rules:
+    - name: proxy.your-domain.example
+      listen_action: webproxy_pass host 127.0.0.1 port 8888 secret REPLACE_WITH_32_HEX_CHARACTERS
+  default:
+    listen_action: reject
+    proxy_action: raw_pass
+```
+
+Generate the secret with `openssl rand -hex 16` and configure the backend and client with the matching MTProxy secret. The standard 32-hex-character secret and the `dd` random-padding variant (34 hex characters starting with `dd`) are accepted; Fake TLS `ee` secrets are not.
+
+Use a compatible Telegram client configured for WEB proxy with the public HTTPS hostname and matching secret. The client authenticates the bridge using a hostname-bound capability, creates a session and opens an authenticated WebSocket. A normal browser request without the capability returns 404:
+
+```sh
+curl -i https://proxy.YOUR_REAL_DOMAIN/
+```
+
+**Notes:** Use a real public DNS name, reachable TCP 443, a persistent ACME cache and an ordinary MTProxy backend. Test actual connectivity using the compatible client. This is not a general-purpose HTTP forward proxy. The former top-level `webproxy` configuration is no longer used; migrate to the TLS action above. No additional port needs to be published for the bridge.
+
+### Combined deployment and diagnostics
+
+#### Multiple services on one public TLS port
 
 Share one port using exact SNI rules: web reverse, authenticated HTTPS proxy and TLS pass-through.
 
 ```mermaid
 flowchart LR
-  B[Web browser] -->|app SNI| P[pnproxy 443]
-  C[Proxy client] -->|proxy SNI| P
-  D[TLS client] -->|legacy SNI| P
-  P -->|HTTP termination| A[Web app 8080]
-  P -->|Authenticated proxy| W[Internet]
-  P -->|TLS passthrough| L[Legacy TLS 10443]
+  B["Web browser<br/>Public client IP"] -->|app SNI TCP/443| P["pnproxy<br/>Public IP: 203.0.113.10"]
+  C["Proxy client<br/>Public client IP"] -->|proxy SNI TCP/443| P
+  D["TLS client<br/>Public client IP"] -->|legacy SNI TCP/443| P
+  P -->|HTTP TCP/8080| A["Web app<br/>127.0.0.1"]
+  P -->|HTTP TCP/80 or TLS TCP/443| W["Internet<br/>Public IP"]
+  P -->|TLS passthrough TCP/10443| L["Legacy TLS<br/>192.168.1.10"]
 ```
 
 ```yaml
@@ -1031,18 +1471,18 @@ curl -x https://proxy.YOUR_REAL_DOMAIN:443 --proxy-user 'USER:YOUR_PASSWORD' -I 
 openssl s_client -connect legacy.YOUR_REAL_DOMAIN:443 -servername legacy.YOUR_REAL_DOMAIN -verify_hostname legacy.YOUR_REAL_DOMAIN -verify_return_error </dev/null
 ```
 
-**Expected / prerequisites:** All service names must resolve to pnproxy. Legacy backend supplies its own cert; ACME whitelist only terminating names. Do not configure a public catch-all raw_pass.
+**Notes:** All service names must resolve to pnproxy. Legacy backend supplies its own cert; ACME whitelist only terminating names. Do not configure a public catch-all raw_pass.
 
-### 17. Monitoring and diagnostics
+#### Monitoring and diagnostics
 
 Run API on loopback; inspect routes through the same HTTP/TLS proxy-mode handlers.
 
 ```mermaid
 flowchart LR
-  A[Administrator] -->|HTTP loopback| P[pnproxy API 8081]
+  A["Administrator<br/>Same host"] -->|HTTP loopback TCP/8081| P["pnproxy API<br/>127.0.0.1"]
   P --> H[Hosts cache]
   P --> R[HTTP and SNI router]
-  R --> W[Origin]
+  R -->|HTTP TCP/80 or TLS TCP/443| W["Origin<br/>Public IP"]
 ```
 
 ```yaml
@@ -1063,44 +1503,7 @@ curl -s http://127.0.0.1:8081/api/hosts
 curl -s http://127.0.0.1:8081/api/stack
 ```
 
-**Expected / prerequisites:** No external listeners needed. API is unauthenticated and can issue requests to destinations reachable by the server; do not expose publicly.
-
-### 18. Telegram WEB proxy
-
-Serve the Telegram WEB proxy bridge directly on the shared TLS listener and relay WebSocket streams to an ordinary MTProxy backend.
-
-```mermaid
-flowchart LR
-  C[Compatible Telegram client] -->|HTTPS / WebSocket| P[pnproxy 443]
-  P -->|TCP| M[MTProxy 8888]
-  M --> T[Telegram]
-  P -.-> A[ACME CA]
-```
-
-```yaml
-tls:
-  listen: ":443"
-  acme:
-    cache: /config/acme
-    hosts:
-      - proxy.your-domain.example
-  rules:
-    - name: proxy.your-domain.example
-      listen_action: webproxy_pass host 127.0.0.1 port 8888 secret REPLACE_WITH_32_HEX_CHARACTERS
-  default:
-    listen_action: reject
-    proxy_action: raw_pass
-```
-
-Generate the secret with `openssl rand -hex 16` and configure the backend and client with the matching MTProxy secret. The standard 32-hex-character secret and the `dd` random-padding variant (34 hex characters starting with `dd`) are accepted; Fake TLS `ee` secrets are not.
-
-Use a compatible Telegram client configured for WEB proxy with the public HTTPS hostname and matching secret. The client authenticates the bridge using a hostname-bound capability, creates a session and opens an authenticated WebSocket. A normal browser request without the capability returns 404:
-
-```sh
-curl -i https://proxy.YOUR_REAL_DOMAIN/
-```
-
-**Expected / prerequisites:** Use a real public DNS name, reachable TCP 443, a persistent ACME cache and an ordinary MTProxy backend. Test actual connectivity using the compatible client. This is not a general-purpose HTTP forward proxy. The former top-level `webproxy` configuration is no longer used; migrate to the TLS action above. No additional port needs to be published for the bridge.
+**Notes:** No external listeners needed. API is unauthenticated and can issue requests to destinations reachable by the server; do not expose publicly.
 
 ## Deployment tips
 
@@ -1133,10 +1536,10 @@ RouterOS version and DHCP/DNS settings matter; verify on your own router.
 
 ```mermaid
 flowchart LR
-  C[LAN clients] --> P[Host ports 53 UDP / 80 TCP / 443 TCP / 3128 TCP]
-  P --> D[pnproxy container]
+  C["LAN clients<br/>192.168.1.100"] --> P["Host ports 53 UDP / 80 TCP / 443 TCP / 3128 TCP<br/>192.168.1.2"]
+  P --> D["pnproxy container<br/>Private container IP"]
   F[Persistent config and ACME cache] --> D
-  D --> W[Origin or upstream]
+  D --> W["Origin or upstream<br/>Public or private IP"]
 ```
 
 Example compose.yml for a configuration binding to container interfaces (e.g. :53, :80, :443, :3128); host mapping restricted to LAN address. Place the pnproxy.yaml from a relevant scenario in `./config/`, adapting listen addresses to container interfaces and backend names; for DNS redirection, advertise the published host LAN IP, not the private container IP.
@@ -1169,10 +1572,10 @@ If ports 53, 80 and 443 are already in use on the host, an ipvlan L2 network can
 
 ```mermaid
 flowchart LR
-  C[LAN client] -->|DNS, HTTP, TLS| D[pnproxy container 192.168.1.4]
+  C["LAN client<br/>192.168.1.100"] -->|DNS UDP/53, HTTP TCP/80, TLS TCP/443| D[pnproxy container 192.168.1.4]
   D -->|ipvlan L2| R[LAN router 192.168.1.1]
-  R --> I[Internet]
-  H[Docker host] -.->|Host access may need extra setup| D
+  R --> I["Internet<br/>Public IP"]
+  H["Docker host<br/>192.168.1.2"] -.->|Host access may need extra setup| D
 ```
 
 ```yaml
