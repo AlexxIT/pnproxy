@@ -21,7 +21,7 @@ pnproxy combines functionality found in several popular networking tools and ser
 - Automatic domain classification based on HTTPS availability, response codes and transfer performance, with ordered TLS fallback actions.
 - TLS termination with automatic on-demand ACME certificates, HTTP reverse proxying and plaintext TCP forwarding.
 - Multiplexed reverse tunnels for publishing local TLS services behind NAT, with end-to-end TLS passthrough.
-- HTTP forward proxy, authenticated HTTPS forward proxy and Telegram MTProxy (Fake TLS and WEB proxy).
+- HTTP forward proxy, authenticated HTTPS and Trojan forward proxies and Telegram MTProxy (Fake TLS and WEB proxy).
 - Multiple services sharing a single TLS port through SNI-based routing.
 - Diagnostic HTTP API, logging and local proxy-loop detection.
 
@@ -278,6 +278,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 | `tcp_pass` | `host`, `port`, ACME | `connect_timeout` |
 | `http_pass` | `host`, ACME | `port` (80) |
 | `https_proxy` | ACME | `username`, `password` |
+| `trojan_proxy` | `password`, ACME | `connect_timeout` |
 | `tunnel_server` | `secret`, ACME | none |
 | `tunnel_raw_pass` | `name` | none |
 | `faketls_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
@@ -289,6 +290,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 - `tcp_pass`: terminates real TLS and forwards the decrypted stream to a fixed TCP backend.
 - `http_pass`: terminates real TLS and forwards HTTP to a fixed plaintext HTTP backend, preserving Host and setting X-Forwarded-For, X-Forwarded-Host and X-Forwarded-Proto. Unlike HTTP `raw_pass`, it supports backend address rewriting.
 - `https_proxy`: terminates outer TLS then uses the shared forward-proxy handler for HTTP or inner CONNECT TLS. Basic credentials are checked on each request; wrong/missing credentials return 407 when auth is enabled. Username alone means empty password; password alone is invalid. If neither is set, no authentication is performed.
+- `trojan_proxy`: terminates TLS and authenticates a Trojan TCP CONNECT request using the lowercase SHA-224 hex digest of the required password. Connects directly to the requested IPv4, IPv6 or domain address and port with local loop detection. The destination is not routed through inner SNI/proxy rules; arbitrary TCP (including server-first protocols) is supported. Invalid requests close the connection; no UDP, HTTPS fallback or Trojan upstream is provided.
 - `tunnel_raw_pass`: forwards the original TLS stream to a named tunnel.
 - `tunnel_server`: accepts authenticated reverse tunnels over TLS + Yamux; see [Tunnel](#tunnel).
 - `faketls_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
@@ -296,7 +298,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 
 | Timeout | Default | Scope |
 | --- | --- | --- |
-| `connect_timeout` | 5s | TCP dial for raw/bye/tcp/MTProxy/WEB proxy; HTTP CONNECT negotiation or SOCKS5 dial for TLS proxy_pass |
+| `connect_timeout` | 5s | TCP dial for raw/bye/tcp/Trojan/MTProxy/WEB proxy; HTTP CONNECT negotiation or SOCKS5 dial for TLS proxy_pass |
 | `proxy_connect_timeout` | 5s | TCP dial to the upstream proxy (TLS proxy_pass only) |
 | `response_timeout` | 0 | raw/bye/proxy: sending ClientHello and waiting for first upstream response bytes |
 
@@ -322,7 +324,7 @@ TLS requires both upstream host and port after parsing. URL userinfo should perc
 
 `tls.acme.cache` and `tls.acme.hosts` (a YAML sequence) are required to activate certificate-backed actions. `tls.acme.email` is optional. Use real public domain names, route public TCP 443 to pnproxy and persist the writable cache directory. Certificate issuance is restricted to configured names and occurs on demand using TLS-ALPN-01. No HTTP-01/DNS-01 handler or custom PEM configuration is provided.
 
-The HTTP termination actions advertise HTTP/1.1 and ACME ALPN; `tcp_pass` advertises ACME ALPN only. A successful ACME validation connection does not dial an application backend.
+The HTTP termination actions advertise HTTP/1.1 and ACME ALPN; `tcp_pass` and `trojan_proxy` negotiate ALPN only for ACME validation. A successful ACME validation connection does not dial an application backend.
 
 ### Tunnel
 
@@ -385,6 +387,7 @@ Each complete YAML example is an independent `pnproxy.yaml`, unless explicitly m
 - [TLS termination for a web application (ACME)](#tls-termination-for-a-web-application-acme)
 - [TLS termination for a TCP service](#tls-termination-for-a-tcp-service)
 - [Authenticated HTTPS forward proxy](#authenticated-https-forward-proxy)
+- [Trojan over TLS](#trojan-over-tls)
 
 **Reverse tunnels**
 
@@ -1172,6 +1175,30 @@ curl -v --proxy https://proxy.YOUR_REAL_DOMAIN:443 https://example.org/
 
 **Notes:** Expect an authorized tunnel to the origin and a 407 for the unauthenticated CONNECT. Replace placeholders, avoid spaces in credentials, keep config private. Other direct SNI names have no default listener; do not turn public listener into open relay.
 
+#### Trojan over TLS
+
+Run an authenticated TCP proxy on the shared TLS listener:
+
+```yaml
+tls:
+  listen: ":443"
+  acme:
+    email: admin@your-domain.example
+    cache: /config/acme
+    hosts:
+      - trojan.your-domain.example
+  rules:
+    - name: trojan.your-domain.example
+      listen_action: trojan_proxy password REPLACE_WITH_STRONG_PASSWORD
+  default:
+    listen_action: reject
+    proxy_action: raw_pass
+```
+
+Client URL: `trojan://REPLACE_WITH_STRONG_PASSWORD@trojan.your-domain.example:443`.
+
+Use a real public DNS name, enable TLS certificate verification on the client and configure SNI to match the server name. The password is mandatory; avoid spaces in the action and percent-encode special characters in the client URL. Trojan supports direct TCP connections to the requested ports, not UDP or HTTPS fallback. Restrict access to trusted clients, as authenticated users can reach destinations accessible from the server.
+
 ### Reverse tunnels
 
 #### Publishing services behind NAT
@@ -1619,14 +1646,14 @@ IPvlan L2 shares the parent interface’s MAC address. The container cannot comm
 | Client bypass | Client DoH/DoT, cached DNS, alternate resolvers, IPv6 routes and QUIC/HTTP3 can bypass DNS-based routing. |
 | TLS inspection | Reads one handshake record of up to 16 KiB, not arbitrary multi-record ClientHello. TLS routing uses visible SNI (CONNECT host fallback only if empty); ECH hides the inner name. |
 | HTTP/2 coalescing | A browser can reuse one TLS connection for another origin; per-SNI routing cannot see individual HTTP/2 requests. Explicit proxy mode may help but does not guarantee isolation. |
-| CONNECT | No generic TCP tunnel; the fixed target port is normally 443. Only raw/bye actions support a fixed backend port override. |
+| CONNECT | HTTP/HTTPS proxy CONNECT expects inner TLS; the fixed target port is normally 443. Trojan CONNECT supports direct arbitrary TCP destinations. |
 | HTTP forwarding | Plain HTTP module removes hop-by-hop headers and does not tunnel WebSocket upgrades. TLS http_pass is a separate reverse-proxy implementation. |
 | TLS relay | Pass-through preserves origin encryption. No application-level retry or guaranteed TCP half-close support. Fallback is limited to returned early errors. |
 | ByeDPI | Linux/Windows implementations only; socket privileges, kernel/network support and actual effectiveness vary. |
 | Fake TLS | Requires an actual compatible MTProxy backend with the same 16-byte secret; synchronized clocks. Invalid pre-handshake auth can fall back; later errors stop. |
 | WEB proxy | Requires a compatible Telegram client and fixed MTProxy backend. Hostname-bound bridge authentication and session tokens are required. TLS termination uses HTTP/1.1 and WebSocket; not a general-purpose proxy. |
 | ACME | Cache and hosts are required; email is optional; real reachable TCP 443 and certificate authority needed. HTTP termination uses HTTP/1.1. |
-| Authentication | Only https_proxy offers built-in proxy Basic auth when username is configured. Plain HTTP proxy and diagnostics have none. |
+| Authentication | https_proxy offers built-in proxy Basic auth when username is configured; trojan_proxy requires a password. Plain HTTP proxy and diagnostics have none. |
 | Local loop guard | Guarded dials compare resolved address, protocol and registered local listener port. Cannot prevent all external or NAT loops. |
 | Configuration | No strict schema validation, reload or explicit hosts-cache bound. Invalid actions may fall through. |
 | Diagnostics | API can make internal requests and should never be publicly exposed. |
