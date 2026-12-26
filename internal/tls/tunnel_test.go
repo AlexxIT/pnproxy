@@ -25,7 +25,7 @@ func TestTunnelServerACME(t *testing.T) {
 	name := server.Certificate().DNSNames[0]
 	pool := x509.NewCertPool()
 	pool.AddCert(server.Certificate())
-	handler := handleTunnelServer(url.Values{"password": {"secret"}})
+	handler := handleTunnelServer(url.Values{"secret": {"secret"}})
 	require.NotNil(t, handler)
 	sni.Register(name, handler, nil)
 	defer sni.Register(name, nil, nil)

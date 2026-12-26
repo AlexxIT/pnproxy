@@ -19,16 +19,16 @@ const registrationTimeout = 5 * time.Second
 const maxRegistrationSize = 1024
 
 type registration struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Name   string `json:"name"`
+	Secret string `json:"secret"`
 }
 
 var sessions = map[string]*yamux.Session{}
 var mu sync.RWMutex
 
-func Pass(src net.Conn, username string, hello []byte) error {
+func Pass(src net.Conn, name string, hello []byte) error {
 	mu.RLock()
-	session := sessions[username]
+	session := sessions[name]
 	mu.RUnlock()
 	if session == nil {
 		return errors.New("tunnel: not connected")
@@ -55,7 +55,7 @@ func Pass(src net.Conn, username string, hello []byte) error {
 }
 
 // Serve authenticates and registers a named session on the first stream of a TLS transport.
-func Serve(conn net.Conn, password string) error {
+func Serve(conn net.Conn, secret string) error {
 	session, err := yamux.Server(conn, nil)
 	if err != nil {
 		return err
@@ -78,7 +78,7 @@ func Serve(conn net.Conn, password string) error {
 		return errors.New("tunnel: invalid registration")
 	}
 
-	if req.Username == "" || subtle.ConstantTimeCompare([]byte(password), []byte(req.Password)) != 1 {
+	if req.Name == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(req.Secret)) != 1 {
 		return errors.New("tunnel: authentication failed")
 	}
 
@@ -87,8 +87,8 @@ func Serve(conn net.Conn, password string) error {
 	}
 
 	mu.Lock()
-	previous := sessions[req.Username]
-	sessions[req.Username] = session
+	previous := sessions[req.Name]
+	sessions[req.Name] = session
 	mu.Unlock()
 
 	if previous != nil {
@@ -96,8 +96,8 @@ func Serve(conn net.Conn, password string) error {
 	}
 	defer func() {
 		mu.Lock()
-		if sessions[req.Username] == session {
-			delete(sessions, req.Username)
+		if sessions[req.Name] == session {
+			delete(sessions, req.Name)
 		}
 		mu.Unlock()
 	}()

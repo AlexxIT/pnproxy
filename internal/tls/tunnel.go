@@ -10,8 +10,8 @@ import (
 )
 
 func handleTunnelServer(params url.Values) handlerFunc {
-	password := params.Get("password")
-	if serverTLSConfig == nil || password == "" {
+	secret := params.Get("secret")
+	if serverTLSConfig == nil || secret == "" {
 		return nil
 	}
 
@@ -31,7 +31,7 @@ func handleTunnelServer(params url.Values) handlerFunc {
 			// The handshake itself completes ACME validation.
 			return nil
 		case tunnel.ALPN:
-			err = tunnel.Serve(conn, password)
+			err = tunnel.Serve(conn, secret)
 		default:
 			err = errors.New("tunnel: unexpected ALPN")
 		}
@@ -44,8 +44,8 @@ func handleTunnelServer(params url.Values) handlerFunc {
 }
 
 func handleTunnelRawPass(params url.Values) handlerFunc {
-	username := params.Get("username")
+	name := params.Get("name")
 	return func(src net.Conn, _ string, hello []byte) error {
-		return tunnel.Pass(src, username, hello)
+		return tunnel.Pass(src, name, hello)
 	}
 }

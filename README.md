@@ -273,8 +273,8 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 | `tcp_pass` | `host`, `port`, ACME | `connect_timeout` |
 | `http_pass` | `host`, ACME | `port` (80) |
 | `https_proxy` | ACME | `username`, `password` |
-| `tunnel_server` | `password`, ACME | none |
-| `tunnel_raw_pass` | `username` | none |
+| `tunnel_server` | `secret`, ACME | none |
+| `tunnel_raw_pass` | `name` | none |
 | `mtproxy_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
 
 - `reject`: closes the connection without forwarding or trying subsequent actions.
@@ -332,9 +332,9 @@ tls:
       - tunnel.example.com
   rules:
     - name: tunnel.example.com
-      action: tunnel_server password SECRET
+      action: tunnel_server secret SECRET
     - name: home.example.com
-      action: tunnel_raw_pass username home
+      action: tunnel_raw_pass name home
   default:
     action: reject
 ```
@@ -354,7 +354,7 @@ tls:
       action: http_pass host 127.0.0.1 port 8123
 ```
 
-The public server routes connections to named sessions. The URL defaults to port 443 and verifies the server certificate. A new connection with the same username replaces the old session. The client reconnects after five seconds. Raw forwarding preserves TLS and ACME traffic. Clients sharing a password can claim any username.
+The public server routes connections to named sessions. The URL defaults to port 443 and verifies the server certificate. A new connection with the same name replaces the old session. The client reconnects after five seconds. Raw forwarding preserves TLS and ACME traffic. Clients sharing a secret can claim any name.
 
 ### Proxy
 

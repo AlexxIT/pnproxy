@@ -34,7 +34,7 @@ func Init() {
 	}
 
 	if u.Scheme != "tls" || u.User == nil || u.User.Username() == "" {
-		log.Error().Msg("[tunnel] expected tls://username:password@host")
+		log.Error().Msg("[tunnel] expected tls://name:secret@host")
 		return
 	}
 
@@ -79,9 +79,9 @@ func connect(u *url.URL) error {
 	}
 	defer session.Close()
 
-	password, _ := u.User.Password()
+	secret, _ := u.User.Password()
 
-	if err = requestRegistration(session, u.User.Username(), password); err != nil {
+	if err = requestRegistration(session, u.User.Username(), secret); err != nil {
 		return err
 	}
 
@@ -96,7 +96,7 @@ func connect(u *url.URL) error {
 	}
 }
 
-func requestRegistration(session *yamux.Session, username, password string) error {
+func requestRegistration(session *yamux.Session, name, secret string) error {
 	control, err := session.Open()
 	if err != nil {
 		return err
@@ -104,5 +104,5 @@ func requestRegistration(session *yamux.Session, username, password string) erro
 	defer control.Close()
 
 	_ = control.SetDeadline(time.Now().Add(registrationTimeout))
-	return json.NewEncoder(control).Encode(registration{username, password})
+	return json.NewEncoder(control).Encode(registration{name, secret})
 }
