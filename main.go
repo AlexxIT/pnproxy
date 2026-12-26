@@ -13,6 +13,7 @@ import (
 	"github.com/AlexxIT/pnproxy/internal/proxy"
 	"github.com/AlexxIT/pnproxy/internal/tls"
 	"github.com/AlexxIT/pnproxy/internal/tunnel"
+	"github.com/AlexxIT/pnproxy/internal/webproxy"
 )
 
 func main() {
@@ -24,8 +25,9 @@ func main() {
 	dns.Init()
 	tls.Init()
 	http.Init()
-	tunnel.Init()
 	proxy.Init()
+	tunnel.Init()
+	webproxy.Init()
 	api.Init()
 
 	sigs := make(chan os.Signal, 1)
