@@ -15,7 +15,7 @@ import (
 	"github.com/AlexxIT/pnproxy/pkg/faketls"
 )
 
-func mtproxyHello(secret []byte) []byte {
+func fakeTLSHello(secret []byte) []byte {
 	hello := make([]byte, 91)
 	copy(hello, []byte{22, 3, 1, 0, 86, 1, 0, 0, 82, 3, 3})
 	hello[43] = 32
@@ -28,7 +28,7 @@ func mtproxyHello(secret []byte) []byte {
 	return hello
 }
 
-func TestMTProxyPass(t *testing.T) {
+func TestFakeTLSPass(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestMTProxyPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := handleMTProxy(url.Values{"host": {host}, "port": {port}, "secret": {"00000000000000000000000000000000"}})
+	handler := handleFakeTLS(url.Values{"host": {host}, "port": {port}, "secret": {"00000000000000000000000000000000"}})
 	if handler == nil {
 		t.Fatal("invalid handler")
 	}
@@ -47,9 +47,9 @@ func TestMTProxyPass(t *testing.T) {
 	defer client.Close()
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	done := make(chan error, 1)
-	go func() { done <- handler(src, "", mtproxyHello(make([]byte, 16))) }()
+	go func() { done <- handler(src, "", fakeTLSHello(make([]byte, 16))) }()
 
-	readMTProxyServerHello(t, client)
+	readFakeTLSServerHello(t, client)
 	if _, err = client.Write([]byte{20, 3, 3, 0, 1, 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,24 +92,24 @@ func TestMTProxyPass(t *testing.T) {
 	}
 }
 
-func TestMTProxyPassInvalidSecret(t *testing.T) {
-	handler := handleMTProxy(url.Values{"host": {"127.0.0.1"}, "port": {"8888"}, "secret": {"00000000000000000000000000000000"}})
+func TestFakeTLSPassInvalidSecret(t *testing.T) {
+	handler := handleFakeTLS(url.Values{"host": {"127.0.0.1"}, "port": {"8888"}, "secret": {"00000000000000000000000000000000"}})
 	if handler == nil {
 		t.Fatal("invalid handler")
 	}
 	src, client := net.Pipe()
 	defer src.Close()
 	defer client.Close()
-	hello := mtproxyHello(bytes.Repeat([]byte{1}, 16))
+	hello := fakeTLSHello(bytes.Repeat([]byte{1}, 16))
 	if err := handler(src, "", hello); err != faketls.ErrHandshake {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-func TestMTProxyPassBackendFailure(t *testing.T) {
+func TestFakeTLSPassBackendFailure(t *testing.T) {
 	// The first Dial fails after the handshake. The second action must not run.
 	handler := handleMulti([]any{
-		"mtproxy_pass host 127.0.0.1 port 65536 secret 00000000000000000000000000000000",
+		"faketls_pass host 127.0.0.1 port 65536 secret 00000000000000000000000000000000",
 		"raw_pass host 127.0.0.1 port 65536",
 	})
 	if handler == nil {
@@ -120,9 +120,9 @@ func TestMTProxyPassBackendFailure(t *testing.T) {
 	defer client.Close()
 	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
 	done := make(chan error, 1)
-	go func() { done <- handler(src, "", mtproxyHello(make([]byte, 16))) }()
+	go func() { done <- handler(src, "", fakeTLSHello(make([]byte, 16))) }()
 
-	readMTProxyServerHello(t, client)
+	readFakeTLSServerHello(t, client)
 	if _, err := client.Write([]byte{20, 3, 3, 0, 1, 1}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestMTProxyPassBackendFailure(t *testing.T) {
 	}
 }
 
-func readMTProxyServerHello(t *testing.T, client net.Conn) {
+func readFakeTLSServerHello(t *testing.T, client net.Conn) {
 	t.Helper()
 	for _, typ := range []byte{22, 20, 23} {
 		var header [5]byte

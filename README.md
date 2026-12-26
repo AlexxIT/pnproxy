@@ -275,7 +275,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 | `https_proxy` | ACME | `username`, `password` |
 | `tunnel_server` | `secret`, ACME | none |
 | `tunnel_raw_pass` | `name` | none |
-| `mtproxy_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
+| `faketls_pass` | `host`, `port`, `secret` (32 hex characters) | `connect_timeout` |
 | `webproxy_pass` | `host`, `port`, `secret` (32 hex characters or 34 starting with dd), ACME | `connect_timeout` |
 
 - `reject`: closes the connection without forwarding or trying subsequent actions.
@@ -286,7 +286,7 @@ Inbound requests have 5s header / 60s idle limits; HTTP forwarding uses a shared
 - `https_proxy`: terminates outer TLS then uses the shared forward-proxy handler for HTTP or inner CONNECT TLS. Basic credentials are checked on each request; wrong/missing credentials return 407 when auth is enabled. Username alone means empty password; password alone is invalid. If neither is set, no authentication is performed.
 - `tunnel_raw_pass`: forwards the original TLS stream to a named tunnel.
 - `tunnel_server`: accepts authenticated reverse tunnels over TLS + Yamux; see [Tunnel](#tunnel).
-- `mtproxy_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
+- `faketls_pass`: authenticates Fake TLS and forwards the unwrapped stream to an ordinary MTProxy backend with the same secret. It does not need ACME or a real certificate.
 - `webproxy_pass`: terminates HTTPS, serves the authenticated Telegram WEB proxy bridge and multiplexes WebSocket streams to a fixed MTProxy backend. Requires a compatible Telegram client and ACME; no separate HTTP listener or reverse proxy is needed. See [Telegram WEB proxy](#18-telegram-web-proxy).
 
 | Timeout | Default | Scope |
@@ -966,7 +966,7 @@ tls:
   rules:
     - name: www.microsoft.com
       listen_action:
-        - mtproxy_pass host 127.0.0.1 port 8888 secret REPLACE_WITH_32_HEX_CHARACTERS
+        - faketls_pass host 127.0.0.1 port 8888 secret REPLACE_WITH_32_HEX_CHARACTERS
         - raw_pass
   default:
     listen_action: ""

@@ -12,7 +12,7 @@ import (
 	"github.com/AlexxIT/pnproxy/pkg/xnet"
 )
 
-func handleMTProxy(params url.Values) handlerFunc {
+func handleFakeTLS(params url.Values) handlerFunc {
 	host, port := params.Get("host"), params.Get("port")
 	if host == "" || port == "" {
 		return nil
