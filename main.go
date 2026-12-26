@@ -23,8 +23,8 @@ func main() {
 	hosts.Init() // before others
 
 	dns.Init()
-	tls.Init()
 	http.Init()
+	tls.Init()
 	proxy.Init()
 	tunnel.Init()
 	webproxy.Init()
