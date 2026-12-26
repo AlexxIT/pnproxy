@@ -31,7 +31,8 @@ func Init() {
 		return
 	}
 
-	handler, err := webproxy.NewHandler(cfg.WebProxy.Backend, cfg.WebProxy.Secret)
+	dialer := app.NewDialer(5 * time.Second)
+	handler, err := webproxy.NewHandlerWithDialer(cfg.WebProxy.Backend, cfg.WebProxy.Secret, dialer)
 	if err != nil {
 		log.Error().Err(err).Msg("[webproxy] invalid config")
 		return
@@ -50,7 +51,7 @@ func serve(address string, handler http.Handler) {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	if err := srv.ListenAndServe(); err != nil {
+	if err := app.ListenAndServe(srv); err != nil {
 		log.Error().Err(err).Caller().Send()
 	}
 }

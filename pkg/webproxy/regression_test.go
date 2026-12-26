@@ -8,7 +8,7 @@ import (
 )
 
 func TestBackendSlotReleased(t *testing.T) {
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.slots = make(chan struct{}, 1)
 	started := make(chan struct{})
@@ -54,7 +54,7 @@ func TestBackendSlotReleased(t *testing.T) {
 }
 
 func TestQueueWriteUnblocksOnClose(t *testing.T) {
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
@@ -74,7 +74,7 @@ func TestQueueWriteUnblocksOnClose(t *testing.T) {
 }
 
 func TestSessionUsedIDs(t *testing.T) {
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.slots = make(chan struct{}, 1)
 	s.slots <- struct{}{}
@@ -108,7 +108,7 @@ func TestSessionUsedIDs(t *testing.T) {
 
 func TestSharedBufferBudget(t *testing.T) {
 	budget := &bufferBudget{limit: 8}
-	a, b := newSession(""), newSession("")
+	a, b := newSession(nil), newSession(nil)
 	defer a.close()
 	defer b.close()
 	for _, s := range []*session{a, b} {
@@ -168,7 +168,7 @@ func TestSharedBufferBudget(t *testing.T) {
 }
 
 func TestBufferBudgetOnBlockedEnqueue(t *testing.T) {
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.budget = &bufferBudget{limit: 2}
 
@@ -208,7 +208,7 @@ func TestBufferBudgetOnBlockedEnqueue(t *testing.T) {
 }
 
 func TestBatchValidationBeforeApply(t *testing.T) {
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 
 	data, err := appendFrame(nil, frame{typ: frameOpen, streamID: 1}, true)
@@ -226,7 +226,7 @@ func TestBatchValidationBeforeApply(t *testing.T) {
 func TestOutboundBufferLimitClosesStream(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.budget = &bufferBudget{limit: 1}
 	s.dial = func(context.Context) (net.Conn, error) { return a, nil }
@@ -254,7 +254,7 @@ func TestOutboundBufferLimitClosesStream(t *testing.T) {
 func TestBufferBudgetOnWriteError(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.budget = &bufferBudget{limit: 4}
 	s.dial = func(context.Context) (net.Conn, error) { return a, nil }
@@ -300,7 +300,7 @@ func TestBufferBudgetOnWriteError(t *testing.T) {
 }
 
 func TestBufferBudgetOnBlockedOutput(t *testing.T) {
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.budget = &bufferBudget{limit: maxQueuedFrames + 1}
 	for range maxQueuedFrames {

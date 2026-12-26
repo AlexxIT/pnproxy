@@ -10,7 +10,7 @@ import (
 func TestSessionStream(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
-	s := newSession("")
+	s := newSession(nil)
 	defer s.close()
 	s.budget = &bufferBudget{limit: 1024}
 	s.dial = func(context.Context) (net.Conn, error) { return a, nil }

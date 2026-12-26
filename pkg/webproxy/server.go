@@ -1,6 +1,7 @@
 package webproxy
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
@@ -29,7 +30,7 @@ type relaySession struct {
 }
 
 type server struct {
-	address    string
+	dial       func(context.Context) (net.Conn, error)
 	secret     []byte
 	signer     *tokenSigner
 	mu         sync.Mutex
@@ -41,13 +42,25 @@ type server struct {
 
 // NewHandler creates a WEB proxy handler for a fixed MTProxy backend.
 func NewHandler(address, secret string) (http.Handler, error) {
+	return NewHandlerWithDialer(address, secret, nil)
+}
+
+// NewHandlerWithDialer uses the supplied dialer for backend connections.
+// A nil dialer uses the default five-second connection timeout.
+func NewHandlerWithDialer(address, secret string, dialer *net.Dialer) (http.Handler, error) {
 	key, err := parseSecret(secret)
 	if err != nil {
 		return nil, err
 	}
 
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 5 * time.Second}
+	}
+
 	return &server{
-		address:    address,
+		dial: func(ctx context.Context) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", address)
+		},
 		secret:     key,
 		signer:     newTokenSigner(),
 		bootstraps: make(map[string]*bootstrap),
@@ -227,7 +240,7 @@ func (s *server) websocket(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	entry.session = newSession(s.address)
+	entry.session = newSession(s.dial)
 	entry.session.slots = s.streams
 	entry.session.budget = &s.budget
 	s.mu.Unlock()

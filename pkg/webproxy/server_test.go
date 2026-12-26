@@ -2,11 +2,14 @@ package webproxy
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -186,7 +189,7 @@ func TestServerWebSocket(t *testing.T) {
 
 func TestServerPrune(t *testing.T) {
 	now := time.Now()
-	claimed := newSession("")
+	claimed := newSession(nil)
 	defer claimed.close()
 
 	s := &server{
@@ -232,5 +235,38 @@ func TestServerRemovePending(t *testing.T) {
 		if w.Code != http.StatusNoContent || len(s.sessions) != 0 {
 			t.Fatal("pending session removal failed", w.Code)
 		}
+	}
+}
+
+func TestHandlerDialer(t *testing.T) {
+	backend, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+
+	blocked := errors.New("backend blocked")
+	dialer := &net.Dialer{
+		Control: func(_, _ string, _ syscall.RawConn) error {
+			return blocked
+		},
+	}
+
+	handler, err := NewHandlerWithDialer(backend.Addr().String(), "000102030405060708090a0b0c0d0e0f", dialer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := newSession(handler.(*server).dial)
+	defer s.close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	conn, err := s.dial(ctx)
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, blocked) {
+		t.Fatalf("dial error = %v, want %v", err, blocked)
 	}
 }
