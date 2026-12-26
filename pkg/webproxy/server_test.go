@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -17,6 +18,31 @@ import (
 )
 
 func TestServerWebSocket(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		testServerWebSocket(t, NewHandler)
+	})
+
+	t.Run("dialer", func(t *testing.T) {
+		var dialed atomic.Bool
+		dialer := &net.Dialer{
+			Timeout: 5 * time.Second,
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				dialed.Store(true)
+				return nil
+			},
+		}
+
+		testServerWebSocket(t, func(address, secret string) (http.Handler, error) {
+			return NewHandlerWithDialer(address, secret, dialer)
+		})
+		if !dialed.Load() {
+			t.Fatal("WEB proxy stream did not use the supplied dialer")
+		}
+	})
+}
+
+func testServerWebSocket(t *testing.T, newHandler func(string, string) (http.Handler, error)) {
+	t.Helper()
 	backend, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +58,7 @@ func TestServerWebSocket(t *testing.T) {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 		_, _ = io.Copy(conn, conn)
 	}()
-	handler, err := NewHandler(backend.Addr().String(), "000102030405060708090a0b0c0d0e0f")
+	handler, err := newHandler(backend.Addr().String(), "000102030405060708090a0b0c0d0e0f")
 	if err != nil {
 		t.Fatal(err)
 	}
