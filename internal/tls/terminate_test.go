@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 	"github.com/hashicorp/yamux"
 )
 
@@ -102,5 +104,83 @@ func TestReplayConnYamuxTimeout(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTerminateTLSHandshakeError(t *testing.T) {
+	fixture := httptest.NewTLSServer(nil)
+	defer fixture.Close()
+	certErr := errors.New("certificate unavailable")
+
+	for _, tt := range []struct {
+		name        string
+		configure   func(*tls.Config, *tls.Config)
+		clientError bool
+		cause       error
+	}{
+		{"ALPN", func(server, client *tls.Config) {
+			server.NextProtos = []string{"pnproxy-tunnel/1"}
+			client.NextProtos = []string{"http/1.1"}
+		}, true, nil},
+		{"version", func(server, client *tls.Config) {
+			server.MinVersion = tls.VersionTLS13
+			client.MaxVersion = tls.VersionTLS12
+		}, true, nil},
+		{"certificate failure", func(server, client *tls.Config) {
+			server.GetCertificate = func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+				return nil, certErr
+			}
+		}, false, certErr},
+		{"missing certificate", func(server, client *tls.Config) {
+			server.Certificates = nil
+			server.GetCertificate = nil
+		}, false, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := fixture.TLS.Clone()
+			client := &tls.Config{ServerName: fixture.Certificate().DNSNames[0]}
+			tt.configure(server, client)
+			configureCertificateDeadline(server)
+
+			a, b := net.Pipe()
+			defer a.Close()
+			defer b.Close()
+			_ = a.SetDeadline(time.Now().Add(5 * time.Second))
+			done := make(chan error, 1)
+			go func() {
+				defer b.Close()
+				_, err := terminateTLS(b, nil, server)
+				done <- err
+			}()
+
+			if err := tls.Client(a, client).Handshake(); err == nil {
+				t.Fatal("expected handshake failure")
+			}
+			err := <-done
+			var clientErr *xnet.ClientError
+			if err == nil || errors.As(err, &clientErr) != tt.clientError {
+				t.Fatalf("unexpected classification: %v", err)
+			}
+			if tt.cause != nil && !errors.Is(err, tt.cause) {
+				t.Fatalf("lost cause: %v", err)
+			}
+		})
+	}
+}
+
+func TestTLSConsumed(t *testing.T) {
+	cause := &net.OpError{Op: "dial", Err: errors.New("backend unavailable")}
+	for _, err := range []error{cause, &xnet.ClientError{Err: cause}} {
+		consumed := tlsConsumed(err)
+		if !errors.Is(consumed, errTLSConsumed) || !errors.Is(consumed, cause) {
+			t.Fatalf("lost control marker or cause: %v", consumed)
+		}
+		var opErr *net.OpError
+		if !errors.As(consumed, &opErr) || opErr != cause {
+			t.Fatalf("lost typed cause: %v", consumed)
+		}
+		if consumed.Error() != err.Error() {
+			t.Fatalf("unexpected log text: %q", consumed.Error())
+		}
 	}
 }

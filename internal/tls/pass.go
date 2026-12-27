@@ -1,7 +1,6 @@
 package tls
 
 import (
-	"errors"
 	"net"
 	"net/url"
 	"time"
@@ -74,7 +73,7 @@ func exchangeHello(dst, src net.Conn, clientHello []byte, timeout time.Duration)
 
 	if n, err = src.Write(serverHello[:n]); err != nil {
 		if n > 0 {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		return err
 	}

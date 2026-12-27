@@ -2,7 +2,6 @@ package tls
 
 import (
 	"crypto/tls"
-	"errors"
 	"net"
 	"net/url"
 	"time"
@@ -55,7 +54,7 @@ func handleTCPStream(handler func(net.Conn) error) handlerFunc {
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)
 		if err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		defer conn.Close()
 
@@ -65,7 +64,7 @@ func handleTCPStream(handler func(net.Conn) error) handlerFunc {
 		}
 
 		if err = handler(conn); err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		return nil
 	}

@@ -71,15 +71,15 @@ func Serve(conn net.Conn, secret string) error {
 
 	var req registration
 	if err = json.NewDecoder(io.LimitReader(control, maxRegistrationSize)).Decode(&req); err != nil {
-		return errors.New("tunnel: invalid registration")
+		return &xnet.ClientError{Err: errors.New("tunnel: invalid registration")}
 	}
 
 	if req.Name == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(req.Secret)) != 1 {
-		return errors.New("tunnel: authentication failed")
+		return &xnet.ClientError{Err: errors.New("tunnel: authentication failed")}
 	}
 
 	if !timer.Stop() {
-		return errors.New("tunnel: registration timeout")
+		return &xnet.ClientError{Err: errors.New("tunnel: registration timeout")}
 	}
 
 	mu.Lock()

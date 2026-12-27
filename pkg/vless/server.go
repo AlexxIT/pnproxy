@@ -50,7 +50,7 @@ func (s *Server) Serve(conn net.Conn) error {
 
 	network, address, err := readRequest(conn, s.auth)
 	if err != nil {
-		return err
+		return &xnet.ClientError{Err: err}
 	}
 
 	if err := conn.SetReadDeadline(time.Time{}); err != nil {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/AlexxIT/pnproxy/pkg/tlshello"
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 	"golang.org/x/crypto/acme"
 )
 
@@ -159,7 +160,8 @@ func TestVlessProxy(t *testing.T) {
 			select {
 			case err := <-done:
 				if mode == "invalid UUID" {
-					if !errors.Is(err, errTLSConsumed) {
+					var clientErr *xnet.ClientError
+					if !errors.Is(err, errTLSConsumed) || !errors.As(err, &clientErr) {
 						t.Fatalf("expected consumed TLS error, got %v", err)
 					}
 				} else if err != nil {

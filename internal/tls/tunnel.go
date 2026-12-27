@@ -6,6 +6,7 @@ import (
 	"net/url"
 
 	"github.com/AlexxIT/pnproxy/internal/tunnel"
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
 	"golang.org/x/crypto/acme"
 )
 
@@ -22,7 +23,7 @@ func handleTunnelServer(params url.Values) handlerFunc {
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)
 		if err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		defer conn.Close()
 
@@ -33,11 +34,11 @@ func handleTunnelServer(params url.Values) handlerFunc {
 		case tunnel.ALPN:
 			err = tunnel.Serve(conn, secret)
 		default:
-			err = errors.New("tunnel: unexpected ALPN")
+			err = &xnet.ClientError{Err: errors.New("tunnel: unexpected ALPN")}
 		}
 
 		if err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		return nil
 	}

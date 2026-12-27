@@ -1,13 +1,19 @@
 package sni
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/AlexxIT/pnproxy/internal/hosts"
 	"github.com/AlexxIT/pnproxy/pkg/tlshello"
+	"github.com/AlexxIT/pnproxy/pkg/xnet"
+	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
@@ -30,7 +36,7 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 
 	hello, err := tlshello.ReadClientHello(src)
 	if err != nil {
-		log.Warn().Err(err).Caller().Send()
+		log.Debug().Err(err).Msgf("[tls] client hello remote_addr=%s", remote)
 		return
 	}
 
@@ -41,7 +47,7 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 		domain = fallbackHost
 	}
 	if domain == "" {
-		log.Warn().Msgf("[tls] skip empty domain remote_addr=%s", remote)
+		log.Debug().Msgf("[tls] skip empty domain remote_addr=%s", remote)
 		return
 	}
 
@@ -49,7 +55,7 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 
 	handler, rule := findHandler(domain, isProxy)
 	if handler == nil {
-		log.Warn().Msgf("[tls] skip remote_addr=%s domain=%s", remote, domain)
+		log.Debug().Msgf("[tls] skip remote_addr=%s domain=%s", remote, domain)
 		return
 	}
 
@@ -57,11 +63,32 @@ func Handle(src net.Conn, isProxy bool, fallbackHost string) {
 
 	err = handler(src, domain, hello)
 
-	if err != nil {
-		log.Warn().Err(err).Msgf("[tls] close remote_addr=%s", remote)
-	} else {
-		log.Trace().Msgf("[tls] close remote_addr=%s", remote)
+	connectionLog(err).Msgf("[tls] close remote_addr=%s domain=%s", remote, domain)
+}
+
+func connectionLog(err error) *zerolog.Event {
+	if err == nil {
+		return log.Trace()
 	}
+
+	var clientErr *xnet.ClientError
+	if errors.As(err, &clientErr) {
+		return log.Debug().Err(err)
+	}
+
+	for _, target := range []error{
+		io.EOF,
+		net.ErrClosed,
+		context.Canceled,
+		syscall.ECONNRESET,
+		syscall.EPIPE,
+	} {
+		if errors.Is(err, target) {
+			return log.Debug().Err(err)
+		}
+	}
+
+	return log.Warn().Err(err)
 }
 
 type HandlerFunc func(src net.Conn, host string, hello []byte) error

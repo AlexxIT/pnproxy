@@ -36,13 +36,13 @@ func handleFakeTLS(params url.Values) handlerFunc {
 			return err
 		}
 		if err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 
 		// The backend uses the same secret and receives the unwrapped stream.
 		dst, err := dialer.Dial("tcp", address)
 		if err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		//noinspection GoUnhandledErrorResult
 		defer dst.Close()

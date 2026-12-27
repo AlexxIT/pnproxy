@@ -22,7 +22,7 @@ func handleHTTP(handler http.Handler) handlerFunc {
 	return func(src net.Conn, _ string, hello []byte) error {
 		conn, err := terminateTLS(src, hello, config)
 		if err != nil {
-			return errors.Join(errTLSConsumed, err)
+			return tlsConsumed(err)
 		}
 		defer conn.Close()
 
@@ -59,7 +59,7 @@ func handleHTTP(handler http.Handler) handlerFunc {
 		if errors.Is(err, net.ErrClosed) {
 			return nil
 		}
-		return errors.Join(errTLSConsumed, err)
+		return tlsConsumed(err)
 	}
 }
 
